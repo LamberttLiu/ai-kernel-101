@@ -1,3 +1,9 @@
+---
+creat_time: 2026-11-26
+last_edit_time: 2026-11-29
+description: 使用 C 语言文件编译成目标文件，使用 ELF 工具分析节表、符号表。
+---
+
 # 第 1 部分：从 C 源码读到 ELF
 
 用一个最简单的 C 语言程序 `main.c` 做普通 Linux C 对照。
@@ -198,7 +204,7 @@ COLLECT_GCC_OPTIONS='-no-pie' '-o' 'app-exec' '-mtune=generic' '-march=x86-64' '
 
 可以在对应回显里找 `collect2` 或链接器，以及输入的 `main.o` 和输出的 `app-exec`。
 
-实际链接由下一条 `gcc` 命令完成。这里显式使用 `-fno-pie` 和 `-no-pie`，便于观察 `ET_REL` 与 `ET_EXEC` 的区别。退出状态预计为 `0`，程序本身没有终端输出。[GCC 构建阶段选项](https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html) · [GCC 链接选项](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)
+实际链接由下一条 `gcc` 命令完成。这里显式使用 `-fno-pie` 和 `-no-pie`，便于观察 `ET_REL` 与 `ET_EXEC` 的区别。退出状态预计为 `0`，程序本身没有终端输出。
 
 ### 再对照日常写法
 
@@ -284,7 +290,7 @@ int main(void)
 - 再写一个被 `main` 调用的 `static` 辅助函数，让函数读写这两个变量。
 
 ```bash
-workdir="lab/pre_link_load/results/data"
+workdir="lab/pre_link_load/results/elf_test"
 mkdir -p $workdir
 
 cp lab/pre_link_load/src/main.c "$workdir/"
@@ -430,7 +436,9 @@ Symbol table '.symtab' contains 7 entries:
 > | `Ndx` | 定义该符号的节索引或特殊标记。数字对应节表的 `[Nr]`，例如 `3` 对应 `.data`，`4` 对应 `.bss`。`UND` 表示未定义，本次出现在第 `0` 号保留条目中。`ABS` 表示绝对标记，本次用于记录源文件名的 `FILE` 条目。 |
 > | `Name` | 显示的符号名称，例如 `add_bias`、`bias`、`main`。`SECTION` 条目显示对应的节名，如 `.text`，`FILE` 条目显示源文件名 `main.c`。 |
 
-### 读取原始字节
+### 读取 `bias` 的初始字节
+
+符号表里 `bias` 的 `Ndx=3`、`Value=0`、`Size=4`，说明它占用 `.data` 节开头的 4 字节。节表给出 `[3] .data` 的 `Off=0x80`，所以 `bias` 的初始字节从文件偏移 `0x80 + 0 = 0x80` 开始。下面直接读取 `.data`，核对这 4 字节的内容。
 
 ```bash
 readelf -W -x .data sections.o
@@ -455,6 +463,8 @@ Hex dump of section '.data':
 > | `07000000` | 按文件中的顺序显示原始字节，每两个十六进制数字表示一个字节。拆开是 `07 00 00 00`，共 4 字节，与节表的 `Size=0x4` 一致。按 ELF 头标示的小端序将这 4 字节读成整数，得到 `bias` 的初值 `7`。 |
 > | `....` | 同一组字节的字符预览。每个不可打印的字节显示为一个点。 |
 
+上面从已知的符号记录出发，定位并读出了变量的初值。下面用 `main` 从 ELF 头走完整条查找路径，再用同样的 `Off + Value` 算式定位函数的机器码。
+
 ### 重新审视 `sections.o` 的文件布局
 
 `sections.o` 是 1592 字节的 `ET_REL` 目标文件。文件偏移从上到下递增。框内每一行约代表 80 字节，区块边界按行取整，分隔线旁标注实际偏移。
@@ -467,10 +477,10 @@ Hex dump of section '.data':
 0x040  +--------------------------------------------+
        | B: .text, .data, other sections            |
        |    and padding (240 B, 15.08%)             |
-       |                                            |
+       |    main bytes @ 0x5f (= 0x40 + 0x1f)       |
 0x130  +--------------------------------------------+ <--------------------+
        | C: .symtab entries @ 0x130 (168 B, 10.55%) |                      |
-       |    7 symbol entries x 24 B                 |                      |
+       |    main entry: Ndx=1, Value=0x1f           |                      |
 0x1d8  +--------------------------------------------+                      |
        | D: String tables, relocations              |                      |
        |    and padding (288 B, 18.09%)             |                      |
@@ -479,7 +489,7 @@ Hex dump of section '.data':
 0x2f8  +--------------------------------------------+                      |
        | E: Section header table (832 B, 52.26%)    |                      |
        |    13 section headers x 64 B               |                      |
-       |                                            |                      |
+       |    [1] .text section header: Off=0x40      |                      |
        |                                            |                      |
        |                                            |                      |
        |                                            |                      |
@@ -514,20 +524,18 @@ Num  Entry offset  Name        Value  Ndx        [Nr]  Name    Off     Type
   6  0x1c0         main        0x1f     1 -----> [ 1]  .text   0x040   PROGBITS
 ```
 
-以下从节表 -> 符号表 -> 对应节：
+定位 `bias` 时已经用过 `Ndx` 和 `Value`。这里从文件开头出发，沿上图的 A → E → C → E → B，补上找到节表和符号表的前两步。
 
-1. **从 ELF 头找到节表。** `e_shoff=0x2f8` 给出节表的文件起点。表中每条节头记录一个节的类型、偏移、大小等信息，因此节表一直排到 `0x2f8 + 13 × 0x40 = 0x638`，正好是文件末尾。节表对应上文的 E 区块。
-2. **从 `.symtab` 的节头找到符号记录。** 节表的 `[10]` 从零编号，这条 64 字节的节头从 `0x2f8 + 10 × 0x40 = 0x578` 开始。它的 `Off=0x130` 指向 C 区，`Size=0xa8` 给出符号表占用的 168 字节，`ES=0x18` 给出每条符号记录的大小。`Entry offset` 由 `Off + Num × ES` 算出，例如 `main` 的 `Num=6`，所以它的符号记录从 `0x130 + 6 × 0x18 = 0x1c0` 开始。
-3. **从符号找到所属节和节内位置。** `Ndx` 对应节表的 `[Nr]`。`add_bias` 和 `main` 都指向同一条 `.text` 节头，在本次 `ET_REL` 文件中，各自的 `Value` 给出节内偏移。`main` 的首字节位于 `0x40 + 0x1f = 0x5f`，`bias` 的 4 个初始字节 `07 00 00 00` 位于 `0x80 + 0x00 = 0x80`。
-4. **`.bss` 的节头和零初始化空间分别计量。** `scratch` 指向 E 区的 `[4] .bss` 节头，这条记录仍占 64 字节。它的 `Type=NOBITS`、`Size=4` 记录了运行时所需的 4 字节零初始化空间，这 4 字节在 `.o` 文件中占 0 字节。
+1. **从 ELF 头（A）找到节表（E）。** `readelf -h sections.o` 的 `Start of section headers` 是 `760`，即 `e_shoff=0x2f8`。同一回显给出每条节头占 `64` 字节，即 `0x40`。从文件偏移 `0x2f8` 开始，每隔 `0x40` 字节就是下一条节头。
+2. **沿 `.symtab` 的节头进入符号表（C）。** `readelf -W -S sections.o` 显示 `.symtab` 的节编号为 `[10]`，因此它的节头位于 `0x2f8 + 10 × 0x40 = 0x578`。该节头的 `Off=0x130` 指向符号表的数据起点，`ES=0x18` 表示每条符号记录占 `24` 字节。
+3. **在符号表（C）找到 `main`，再回到节表（E）。** `readelf -W -s sections.o` 显示 `main` 的 `Num=6`，所以这条符号记录位于 `0x130 + 6 × 0x18 = 0x1c0`，对应图中的 `Entry offset`。记录里的 `Ndx=1` 对应节表的 `[1] .text`，其节头位于 `0x2f8 + 1 × 0x40 = 0x338`。同时记下 `main` 的 `Value=0x1f`，它在这份 `ET_REL` 文件中表示 `main` 从 `.text` 起点算起的偏移。
+4. **用 `.text` 的文件起点和节内偏移定位机器码（B）。** 从 `[1] .text` 的节头读出 `Off=0x40`，加上 `main` 的 `Value=0x1f`，得到它的机器码起点 `0x40 + 0x1f = 0x5f`。因此 `0x1c0` 处存的是 `main` 的符号记录，`0x5f` 处存的是 `main` 的指令字节。
 
- 上图的 `e_entry` 是 ELF 头的程序入口地址字段，在这份 ELF64 文件中位于文件偏移 `0x18`，`readelf -h sections.o` 的 `Entry point address` 显示其值为 `0x0`。这份 `ET_REL` 文件尚未链接成可执行程序，因此没有程序入口地址。
- 
- 下图的 `Entry offset` 表示每条符号记录在文件里的位置。
-
-后续读 Ascend C 的 `.aicore_binary` 和 `fatbinDataLength` 时，会复用第 2 条里的节编号与偏移读法。
+这份 `ET_REL` 目标文件没有程序入口，定位 `main` 的机器码用的是第 3、4 步的 `Ndx`、`Value` 和 `.text` 的 `Off`。
 
 # 参考链接
 
+- [GCC 构建阶段选项](https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html) 
+-  [GCC 链接选项](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)
 -  [ELF gABI 节表](https://gabi.xinuos.com/elf/03-sheader.html) 
 - [符号表](https://gabi.xinuos.com/elf/05-symtab.html)
