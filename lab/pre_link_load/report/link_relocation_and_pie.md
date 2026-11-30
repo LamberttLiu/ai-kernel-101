@@ -54,10 +54,6 @@ workdir="lab/pre_link_load/results/link_test"
 mkdir -p "$workdir"
 cp lab/pre_link_load/src/link_main.c lab/pre_link_load/src/provider.c "$workdir/"
 cd "$workdir"
-pwd
-uname -m
-gcc --version
-readelf --version
 ```
 
 ### 先看定义和引用
@@ -65,8 +61,63 @@ readelf --version
 ```bash
 gcc -O0 -fno-pie -fno-common -c link_main.c -o main.o
 gcc -O0 -fno-pie -fno-common -c provider.c -o provider.o
-readelf -W -s main.o provider.o
-readelf -W -S main.o
+```
+
+使用 `readelf` 观察目标文件回显：
+
+```bash
+$ readelf -W -s main.o provider.o
+
+File: main.o
+
+Symbol table '.symtab' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS link_main.c
+     2: 0000000000000000     0 SECTION LOCAL  DEFAULT    1 .text
+     3: 0000000000000000     8 OBJECT  GLOBAL DEFAULT    3 bias_ptr
+     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND bias
+     5: 0000000000000000    34 FUNC    GLOBAL DEFAULT    1 main
+     6: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND add_bias
+
+File: provider.o
+
+Symbol table '.symtab' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS provider.c
+     2: 0000000000000000     0 SECTION LOCAL  DEFAULT    1 .text
+     3: 0000000000000000    31 FUNC    LOCAL  DEFAULT    1 update_scratch
+     4: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    3 bias
+     5: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    4 scratch
+     6: 000000000000001f    21 FUNC    GLOBAL DEFAULT    1 add_bias
+```
+
+```bash
+$ readelf -W -S main.o
+There are 14 section headers, starting at offset 0x2a0:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        0000000000000000 000040 000022 00  AX  0   0  1
+  [ 2] .rela.text        RELA            0000000000000000 0001c8 000030 18   I 11   1  8
+  [ 3] .data             PROGBITS        0000000000000000 000068 000008 00  WA  0   0  8
+  [ 4] .rela.data        RELA            0000000000000000 0001f8 000018 18   I 11   3  8
+  [ 5] .bss              NOBITS          0000000000000000 000070 000000 00  WA  0   0  1
+  [ 6] .comment          PROGBITS        0000000000000000 000070 00002e 01  MS  0   0  1
+  [ 7] .note.GNU-stack   PROGBITS        0000000000000000 00009e 000000 00      0   0  1
+  [ 8] .note.gnu.property NOTE            0000000000000000 0000a0 000020 00   A  0   0  8
+  [ 9] .eh_frame         PROGBITS        0000000000000000 0000c0 000038 00   A  0   0  8
+  [10] .rela.eh_frame    RELA            0000000000000000 000210 000018 18   I 11   9  8
+  [11] .symtab           SYMTAB          0000000000000000 0000f8 0000a8 18     12   3  8
+  [12] .strtab           STRTAB          0000000000000000 0001a0 000024 00      0   0  1
+  [13] .shstrtab         STRTAB          0000000000000000 000228 000071 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), l (large), p (processor specific)
 ```
 
 先在两个符号表里找 `bias`、`add_bias`。预期它们在 `main.o` 中是 `UND`，在 `provider.o` 中有定义。再找 `main.o` 的 `bias_ptr`。它有自己的节编号和节内偏移，说明指针对象已经有存储位置。它的初值需要引用另一个目标文件定义的 `bias`，下一步从重定位表追踪这层关系。
