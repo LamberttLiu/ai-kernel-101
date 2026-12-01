@@ -63,7 +63,7 @@ gcc -O0 -fno-pie -fno-common -c link_main.c -o main.o
 gcc -O0 -fno-pie -fno-common -c provider.c -o provider.o
 ```
 
-使用 `readelf` 观察目标文件回显：
+先用 `readelf -W -s` 查两个目标文件的符号表，确认 `bias` 和 `add_bias` 分别在哪里引用、在哪里定义。
 
 ```bash
 $ readelf -W -s main.o provider.o
@@ -93,6 +93,11 @@ Symbol table '.symtab' contains 7 entries:
      6: 000000000000001f    21 FUNC    GLOBAL DEFAULT    1 add_bias
 ```
 
+- `main.o` 中，`bias` 和 `add_bias` 都是 `GLOBAL`，`Ndx` 为 `UND`。这表明 `main.o` 引用了这两个符号，链接时需要从其他输入中找到定义。
+- `provider.o` 提供了同名的全局定义，`bias` 是 `OBJECT`，`add_bias` 是 `FUNC`。两份符号表恰好都用第 4 项和第 6 项记录这两个名字。`Num` 只在各自的符号表内有意义，链接时按符号名匹配引用和定义。
+
+接下来把符号表里的 `Ndx` 对到同一文件节表里的 `Nr`，再用 `Value` 找到定义在节内的偏移。先看 `main.o`，定位 `bias_ptr` 为初值预留的空间，以及包含 `main` 的代码节。
+
 ```bash
 $ readelf -W -S main.o
 There are 14 section headers, starting at offset 0x2a0:
@@ -107,7 +112,7 @@ Section Headers:
   [ 5] .bss              NOBITS          0000000000000000 000070 000000 00  WA  0   0  1
   [ 6] .comment          PROGBITS        0000000000000000 000070 00002e 01  MS  0   0  1
   [ 7] .note.GNU-stack   PROGBITS        0000000000000000 00009e 000000 00      0   0  1
-  [ 8] .note.gnu.property NOTE            0000000000000000 0000a0 000020 00   A  0   0  8
+  [ 8] .note.gnu.property NOTE           0000000000000000 0000a0 000020 00   A  0   0  8
   [ 9] .eh_frame         PROGBITS        0000000000000000 0000c0 000038 00   A  0   0  8
   [10] .rela.eh_frame    RELA            0000000000000000 000210 000018 18   I 11   9  8
   [11] .symtab           SYMTAB          0000000000000000 0000f8 0000a8 18     12   3  8
@@ -120,7 +125,44 @@ Key to Flags:
   D (mbind), l (large), p (processor specific)
 ```
 
-先在两个符号表里找 `bias`、`add_bias`。预期它们在 `main.o` 中是 `UND`，在 `provider.o` 中有定义。再找 `main.o` 的 `bias_ptr`。它有自己的节编号和节内偏移，说明指针对象已经有存储位置。它的初值需要引用另一个目标文件定义的 `bias`，下一步从重定位表追踪这层关系。
+`bias_ptr` 的 `Ndx = 3` 对应 `.data`。它的 `Value = 0x0`、`Size = 8`，所以从 `.data` 的开头占了 8 字节，正好占满该节。节表的 `Off = 0x68`，因此这 8 字节从 `main.o` 的文件偏移 `0x68` 开始。这个位置存放的是指针对象，源码 `int *bias_ptr = &bias;` 给出了它要存入的值。`main` 的 `Ndx = 1`、`Value = 0x0` 对应 `.text` 的开头。
+
+节表还指出到哪里查修补记录。`.rela.data` 的 `Inf = 3` 指向 `.data`，`.rela.text` 的 `Inf = 1` 指向 `.text`。两节的 `Lk = 11` 都指向本文件的 `.symtab`，供重定位记录索引符号。根据节的 `Size` 和每条记录的大小 `ES = 0x18`，可数出 `.rela.data` 有 1 条记录，`.rela.text` 有 2 条。具体修补位置和引用的符号要继续看记录本身。
+
+再查 `provider.o` 自己的节表，把两处引用追到定义所在的位置。
+
+```bash
+$ readelf -W -S provider.o
+There are 13 section headers, starting at offset 0x2f0:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .text             PROGBITS        0000000000000000 000040 000034 00  AX  0   0  1
+  [ 2] .rela.text        RELA            0000000000000000 0001f0 000060 18   I 10   1  8
+  [ 3] .data             PROGBITS        0000000000000000 000074 000004 00  WA  0   0  4
+  [ 4] .bss              NOBITS          0000000000000000 000078 000004 00  WA  0   0  4
+  [ 5] .comment          PROGBITS        0000000000000000 000078 00002e 01  MS  0   0  1
+  [ 6] .note.GNU-stack   PROGBITS        0000000000000000 0000a6 000000 00      0   0  1
+  [ 7] .note.gnu.property NOTE           0000000000000000 0000a8 000020 00   A  0   0  8
+  [ 8] .eh_frame         PROGBITS        0000000000000000 0000c8 000058 00   A  0   0  8
+  [ 9] .rela.eh_frame    RELA            0000000000000000 000250 000030 18   I 10   8  8
+  [10] .symtab           SYMTAB          0000000000000000 000120 0000a8 18     11   4  8
+  [11] .strtab           STRTAB          0000000000000000 0001c8 000024 00      0   0  1
+  [12] .shstrtab         STRTAB          0000000000000000 000280 00006c 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), l (large), p (processor specific)
+```
+
+| `provider.o` 中的定义 | 符号表中的位置 | 对照节表得到的位置 |
+| --- | --- | --- |
+| `bias` | `Ndx = 3`，`Value = 0x0`，`Size = 4` | `.data` 开头的 4 字节，文件偏移 `0x74` |
+| `add_bias` | `Ndx = 1`，`Value = 0x1f`，`Size = 21` | 从 `.text + 0x1f` 开始的 21 字节，文件偏移 `0x40 + 0x1f = 0x5f` |
+
+现在可以把两条引用分别追下去。数据引用从 `main.o` 的 `bias_ptr` 指向 `provider.o` 的 `bias`。两者都位于各自的 `.data + 0x0`，前者存放指针，后者是这个指针所指向的对象。下一步在 `main.o` 的 `.rela.data` 中核对这条记录是否引用 `bias`，以及 `Offset` 是否为 `0x0`。函数调用从 `main.o` 的 `main` 指向 `provider.o` 的 `add_bias`。已知 `add_bias` 的定义在 `provider.o` 的 `.text + 0x1f`，接下来要在 `main.o` 的 `.rela.text` 中找引用 `add_bias` 的记录，再用反汇编定位 `main` 中的调用位置。
 
 ### 再看重定位要求链接器修补哪里
 
