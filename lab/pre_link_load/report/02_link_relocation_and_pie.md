@@ -1,6 +1,6 @@
 ---
 creat_time: 2026-11-29
-last_edit_time: 2026-11-29
+last_edit_time: 2026-12-06
 description: 在目标文件的基础上，加上链接成可运行二进制，继续进一步分析。
 ---
 # 第 2 部分：链接、重定位与位置无关代码
@@ -8,6 +8,33 @@ description: 在目标文件的基础上，加上链接成可运行二进制，�
 在[第 1 部分](obj_from_src_to_elf.md)，我们已经能在一个 `.o` 里找到变量和函数的位置。这一部分把程序拆成两个 `.o`，看看链接器怎样让一个文件用到另一个文件里的变量和函数。后面再用同一组源码比较普通可执行文件、PIE 和共享库。
 
 实验命令使用 Linux 上的 GCC 和 GNU Binutils。下面先分析已有回显，后续步骤按实际回显核对。
+
+## 知识前置
+
+Linux 加载 ELF 可执行文件时，会按程序头中的 `PT_LOAD` 将文件中的节（section）映射到进程虚拟内存中。下面先看后续分析最常涉及的两个节 `.text` 和 `.data`：
+
+```text
+Process virtual memory
+
+Lower addresses
+       |
+       v
++-----------------------+
+| PT_LOAD (R E)         |
+|   .text               |  <===== machine instructions of functions
++-----------------------+
+       ...
++-----------------------+
+| PT_LOAD (RW)          |
+|   .data               |  <====== initialized global / static variables
++-----------------------+
+       |
+       v
+Higher addresses
+```
+
+- **`.text`**：位于可读、可执行（`R E`）的 `PT_LOAD` 映射段中，用于存放函数的机器指令。
+- **`.data`**：位于可读、可写（`RW`）的 `PT_LOAD` 映射段中，用于存放已初始化的全局变量和静态变量（包括指针变量），其初值直接来自 ELF 文件。
 
 ## 第 1 阶段：链接器怎样处理跨文件引用？
 
@@ -47,7 +74,7 @@ int main(void)
 
 `link_main.c` 里有两个外部变量声明，都在其他源文件中定义：
 
-- `int *bias_ptr = &bias;`。这行代码要把 `bias` 的地址存进 `bias_ptr`。单独编译 `link_main.c` 时，编译器知道要给指针留出空间，也知道里面应该存 `bias` 的地址。`bias` 定义在 `provider.c`，两个 `.o` 在链接时才会放到一起，到那时链接器才能确定 `bias` 的地址并把它填进去。
+- `int *bias_ptr = &bias;`。这行代码要把 `bias` 的地址存进 `bias_ptr`。单独编译 `link_main.c` 时，编译器知道要给指针留出空间，也知道里面应该存 `bias` 的地址。`bias` 定义在 `provider.c`，两个 `.o` 在链接时链接器才能确定 `bias` 的地址并把它填进去。
 - `add_bias()` 是同样的问题。`link_main.c` 里有一个调用，函数实现在 `provider.c`。链接器要把这条调用指令指向 `add_bias`。
 
 从仓库根目录按顺序执行本节命令。先把源码复制到构建目录，再在该目录中编译和分析产物。
@@ -79,9 +106,9 @@ Symbol table '.symtab' contains 7 entries:
      1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS link_main.c
      2: 0000000000000000     0 SECTION LOCAL  DEFAULT    1 .text
      3: 0000000000000000     8 OBJECT  GLOBAL DEFAULT    3 bias_ptr
-     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND bias
+     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND bias             <=== 注：这里没有定义
      5: 0000000000000000    34 FUNC    GLOBAL DEFAULT    1 main
-     6: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND add_bias
+     6: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND add_bias         <=== 注：这里没有定义
 
 File: provider.o
 
@@ -97,7 +124,7 @@ Symbol table '.symtab' contains 7 entries:
 ```
 
 - 先看 `bias`。它在 `main.o` 中标为 `UND`，表示本文件需要用到它，定义需要到别处找。`provider.o` 里有同名的全局变量 `bias`。
-- `add_bias` 也是如此，在 `main.o` 里是 `UND`，在 `provider.o` 里是已定义的函数。链接器按名字把引用和定义对应起来。表里的 `Num` 是各张表独立的编号。
+- `add_bias` 也是如此，在 `main.o` 里是 `UND`，在 `provider.o` 里是已定义的函数。链接器按名字把引用和定义对应起来。表里的 `Num` 是各张符号表独立的编号。
 
 接下来先找 **留给 `bias_ptr` 的空间**。把 `main.o` 符号表中 `bias_ptr` 的 `Ndx` 对到本文件节表中的 `Nr`，就知道它在哪个节。再用符号表中的 `Value` 找到它离节开头有多远。
 
@@ -108,9 +135,9 @@ There are 14 section headers, starting at offset 0x2a0:
 Section Headers:
   [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
-  [ 1] .text             PROGBITS        0000000000000000 000040 000022 00  AX  0   0  1
+  [ 1] .text             PROGBITS        0000000000000000 000040 000022 00  AX  0   0  1   <=== 注：main, add_bias 对应这里
   [ 2] .rela.text        RELA            0000000000000000 0001c8 000030 18   I 11   1  8
-  [ 3] .data             PROGBITS        0000000000000000 000068 000008 00  WA  0   0  8
+  [ 3] .data             PROGBITS        0000000000000000 000068 000008 00  WA  0   0  8   <=== 注：bias_ptr 对应这里
   [ 4] .rela.data        RELA            0000000000000000 0001f8 000018 18   I 11   3  8
   [ 5] .bss              NOBITS          0000000000000000 000070 000000 00  WA  0   0  1
   [ 6] .comment          PROGBITS        0000000000000000 000070 00002e 01  MS  0   0  1
@@ -128,11 +155,19 @@ Key to Flags:
   D (mbind), l (large), p (processor specific)
 ```
 
-`bias_ptr` 的 `Ndx = 3` 对应 `.data`，`Value = 0x0` 表示它从节开头起占 8 字节（`Size = 8`）。节表显示 `.data` 从文件偏移 `0x68` 开始，所以这 8 字节也从 `main.o` 的 `0x68` 开始。链接时要存进这块空间的是 `bias` 的地址。用同样的方法还能找到 `main`，它从 `.text` 的开头开始。
+`main.o` 的符号表中 `bias_ptr` 的 `Ndx = 3` 对应 `.data`，`Value = 0x0` 表示它从节开头起占 8 字节（`Size = 8`）。从节表中显示，`.data` 从文件偏移 `0x68` 开始，所以这 8 字节也从 `main.o` 的 `0x68` 开始。链接时要存进这块空间的是 `bias` 的地址。用同样的方法还能找到 `main`，它从 `.text` 的开头开始。
 
-节表还告诉我们去哪里找重定位记录。`.rela.data` 的 `Inf = 3` 指向 `.data`，所以查指针要看 `.rela.data`。`.rela.text` 的 `Inf = 1` 指向 `.text`，所以查调用指令要看 `.rela.text`。这两个重定位节都通过 `Lk = 11` 关联本文件的符号表。用节大小除以每条记录的大小 `ES = 0x18`，可知它们分别有 1 条和 2 条记录。具体引用了谁、要改哪里，得打开记录才能看到。
+节表还告诉我们去哪里找重定位记录。
 
-现在知道指针存在哪里了。下一步查 `provider.o` 的节表，找出 **`bias` 本身在哪里**，同时定位 `add_bias` 的函数实现。
+- `.rela.data` 是数据节 `.data` 的对应 **重定位区**，看 `Inf = 3` 指向 `.data` 即可说明，所以查指针要看 `.rela.data`。
+- `.rela.text` 相应的是 `.text` 的 **重定位区**, `Inf = 1` 指向 `.text`。
+
+这两个重定位节都通过 `Lk = 11` 关联本文件的符号表 `.symtab `。用节大小除以每条记录的大小 `ES = 0x18`，可知它们分别有 1 条和 2 条记录。 这也进一步和符号表的关联对应上了。
+
+> [!NOTE] 
+> 这里节表中的 `Size` 和 `ES`（Entry Size，单条记录占用的字节数）都是省略了 `0x` 前缀的十六进制数。每条 `RELA` 记录占 `0x18`（24）字节，按 `Size / ES` 计算：`.rela.data` 的 `Size = 0x18`（24 字节），对应 `0x18 / 0x18 = 1` 条；`.rela.text` 的 `Size = 0x30`（48 字节），对应 `0x30 / 0x18 = 2` 条。
+ 
+下一步查 `provider.o` 的节表，找出 **`bias` 本身在哪里**，同时定位 `add_bias` 的函数实现。
 
 ```bash
 $ readelf -W -S provider.o
@@ -160,14 +195,20 @@ Key to Flags:
   D (mbind), l (large), p (processor specific)
 ```
 
-| `provider.o` 中的定义 | 符号表中的位置 | 对照节表得到的位置 |
-| --- | --- | --- |
-| `bias` | `Ndx = 3`，`Value = 0x0`，`Size = 4` | `.data` 开头的 4 字节，文件偏移 `0x74` |
-| `add_bias` | `Ndx = 1`，`Value = 0x1f`，`Size = 21` | 从 `.text + 0x1f` 开始的 21 字节，文件偏移 `0x40 + 0x1f = 0x5f` |
+对照前面 `provider.o` 的符号表（`.symtab`）和上面这张节表，按 `Ndx`（所在节）、`Value`（节内偏移）和节表的 `Off`（节在文件中的起始偏移），就能算出两个定义在文件里的准确位置：
 
-回到 `bias_ptr = &bias`。现在两处都找到了。`main.o` 的 `.data` 开头有 8 字节，用来存 `bias` 的地址。`provider.o` 的 `.data` 开头有 4 字节，存的是 `bias` 本身，源码给它的初值是 `7`。
+1. **定位变量 `bias`**：
+   - 符号表第 4 项给出 `Ndx = 3`、`Value = 0x0`、`Size = 4`。
+   - `Ndx = 3` 对应节表的 `[3] .data`；`Value = 0x0` 表示它在 `.data` 开头（节内偏移为 0），占 4 字节（即 `int bias = 7;`）。
+   - 节表显示 `.data` 的文件偏移 `Off = 0x74`，所以 `bias` 存放在 `provider.o` 文件偏移 `0x74 + 0x0 = 0x74` 起的 4 字节里。
+2. **定位函数 `add_bias`**：
+   - 符号表第 6 项给出 `Ndx = 1`、`Value = 0x1f`、`Size = 21`。
+   - `Ndx = 1` 对应节表的 `[1] .text`；`Value = 0x1f`（31 字节）表示它并不是从 `.text` 开头放起的，而是排在占 31 字节的 `update_scratch` 后面，自身机器指令占 21 字节。
+   - 节表显示 `.text` 的文件偏移 `Off = 0x40`，加上节内偏移 `0x1f`，可知 `add_bias` 的机器指令从 `provider.o` 文件偏移 `0x40 + 0x1f = 0x5f` 开始，共占 21 字节。
 
-接下来检查 `main.o` 留给链接器的重定位记录。在 `.rela.data` 里核对要修补的位置是不是 `.data` 开头（`Offset = 0x0`），要找的变量是不是 `bias`。函数调用也按这个思路查。在 `.rela.text` 里找引用 `add_bias` 的记录，再对照反汇编，看它对应 `main` 里的哪条调用指令。
+回到 `bias_ptr = &bias`，现在“引用方”和“定义方”两处位置都找到了：`main.o` 的 `.data` 开头留了 8 字节（文件偏移 `0x68`）准备存 `bias` 的地址，而 `provider.o` 的 `.data` 开头占了 4 字节（文件偏移 `0x74`）存着 `bias` 本身（初值为 `7`）。函数调用也是同理：`main.o` 在 `.text` 里留了调用空位，等着链接后指向 `provider.o` 里的 `add_bias` 指令。
+
+接下来检查 `main.o` 留给链接器的重定位记录。在 `.rela.data` 里核对要修补的位置是不是 `.data` 开头（`Offset = 0x0`），要找的变量是不是 `bias`。函数调用也按这个思路查，在 `.rela.text` 里找引用 `add_bias` 的记录，再对照反汇编，看它对应 `main` 里的哪条调用指令。
 
 ### 再看重定位要求链接器修补哪里
 
@@ -179,6 +220,19 @@ objdump -d -r main.o
 ```
 
 `readelf` 先列出 `main.o` 里有哪些位置等着链接器修补，以及每处引用的是谁。
+
+> [!TIP]
+> **怎么读 `readelf -W -r` 的重定位表**
+>
+> `-r` 按重定位节列出 ELF 的重定位记录。`Relocation section '.rela.text' at offset 0x1c8 contains 2 entries` 表示这两条记录存放在文件偏移 `0x1c8` 开始的 `.rela.text` 中。前面的节表显示，此节的 `Inf = 1` 指向 `.text`，所以两条记录要修补的都是 `.text` 里的字节。
+>
+> | 字段 | 含义与本次回显示例 |
+> | --- | --- |
+> | `Offset` | 要修补的字节在目标节里的起始偏移。第一条的 `0x9` 表示 `.text + 0x9`。已知 `.text` 的文件偏移是 `0x40`，所以要修补的字节从文件偏移 `0x49` 开始。 |
+> | `Info` | ELF64 把符号表索引和重定位类型编号打包在一起。`0000000600000004` 的高 32 位是 `6`，指向 `main.o` 符号表的第 6 项 `add_bias`。低 32 位是 `4`，对应这里的 `R_X86_64_PLT32`。 |
+> | `Type` | 重定位的计算规则和写入宽度。`R_X86_64_PLT32` 用于这里的 4 字节调用位移。`.rela.data` 里的 `R_X86_64_64` 则在这里写入 `bias` 的 8 字节地址。 |
+> | `Symbol's Value` | 所引用符号在当前符号表里的 `Value`。`add_bias` 在 `main.o` 里标为 `UND`，这一列显示 `0`。`bias_ptr` 也显示 `0`，它已经定义在 `.data`，这里的 `0` 表示节内偏移为零。 |
+> | `Symbol's Name + Addend` | 符号名和 `RELA` 条目里显式保存的加数。`add_bias - 4` 表示引用 `add_bias`，加数是 `-4`。`.rela.data` 的 `bias + 0` 表示引用 `bias`，加数是 `0`。 |
 
 ```bash
 $ readelf -W -r main.o
@@ -200,6 +254,20 @@ Relocation section '.rela.eh_frame' at offset 0x210 contains 1 entry:
 先看 `bias_ptr = &bias`。`.rela.data` 只有一条记录，`Offset = 0x0`，引用 `bias`，类型是 `R_X86_64_64`。这正好对应前面找到的 8 字节空间。**链接器要把 `bias` 的地址写到 `.data` 开头，也就是 `bias_ptr` 自己占用的地方。** 这里的 `0x0` 是 `.data` 内的偏移，换算成 `main.o` 的文件偏移是前面查到的 `0x68`。
 
 `.rela.text` 还列出两处要改的代码位置。`.text + 0x9` 引用 `add_bias`，`.text + 0x12` 引用 `bias_ptr`。用 `objdump` 把这两条记录和机器指令对照起来。
+
+> [!TIP]
+> **怎么读 `objdump -d -r main.o` 的反汇编和重定位**
+>
+> `-d` 把代码节的机器字节反汇编成指令。加上 `-r` 后，`objdump` 会把代码节的重定位记录列在相关指令下方。先看 `Disassembly of section .text:` 确定当前节，再看 `0000000000000000 <main>:`，它说明本次回显里 `main` 从 `.text + 0x0` 开始。
+>
+> | 回显中的位置或字段 | 含义与本次回显示例 |
+> | --- | --- |
+> | 指令行开头的 `8:` | 指令起始位置，以十六进制显示。本次 `call` 从 `.text + 0x8` 开始，后面的 `d:` 是下一条指令的位置 `.text + 0xd`。 |
+> | `e8 00 00 00 00` | 指令在文件中的 5 个机器字节。`e8` 是 `call` 的操作码，后面 4 个 `00` 是尚待链接器填写的位移字段。 |
+> | `call d <main+0xd>` | 根据当前机器字节解出的指令。位移还是零，`objdump` 从下一条指令的位置 `0xd` 加零，所以此时显示的目标是 `0xd`。 |
+> | 重定位行开头的 `9:` | 位移字段从 `.text + 0x9` 开始，刚好在操作码 `e8` 后面。它和 `readelf` 的 `Offset = 0x9` 是同一个位置。 |
+> | `R_X86_64_PLT32 add_bias-0x4` | 分别给出重定位类型、目标符号和加数。这条 `call` 要调用 `add_bias`。字段起点是 `0x9`，CPU 计算相对位移时从下一条指令 `0xd` 算起。两者差 4 字节，重定位里的 `-0x4` 正好计入这段距离。 |
+> | `mov 0x0(%rip),%rax` 下方的 `12:` | 同样的方法能读第二条记录。`mov` 从 `.text + 0xf` 开始，它的位移字段在 `.text + 0x12`，对应 `readelf` 中引用 `bias_ptr` 的那一条。 |
 
 ```bash
 $ objdump -d -r main.o
