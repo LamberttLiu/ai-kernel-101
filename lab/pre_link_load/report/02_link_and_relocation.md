@@ -86,17 +86,19 @@ cd "$workdir"
 
 ## 先看定义和引用
 
+先分别把两个源文件编译成目标文件，再按“**符号表 → 节表**”的顺序，依次查清 `main.o`（引用方）留了哪些空位与待补内容、`provider.o`（定义方）把实体放在哪里：
+
 ```bash
 gcc -O0 -fno-pie -fno-common -c link_main.c -o main.o
 gcc -O0 -fno-pie -fno-common -c provider.c -o provider.o
 ```
 
-先用 `readelf -W -s` 查两个目标文件的符号表，确认 `bias` 和 `add_bias` 分别在哪里引用、在哪里定义。
+### 1. `main.o`：从符号表到节表
+
+先用 `readelf -W -s main.o` 看符号表，确认本文件定义了什么、缺少什么：
 
 ```bash
-$ readelf -W -s main.o provider.o
-
-File: main.o
+$ readelf -W -s main.o
 
 Symbol table '.symtab' contains 7 entries:
    Num:    Value          Size Type    Bind   Vis      Ndx Name
@@ -107,24 +109,12 @@ Symbol table '.symtab' contains 7 entries:
      4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND bias             <=== 注：这里没有定义
      5: 0000000000000000    34 FUNC    GLOBAL DEFAULT    1 main
      6: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND add_bias         <=== 注：这里没有定义
-
-File: provider.o
-
-Symbol table '.symtab' contains 7 entries:
-   Num:    Value          Size Type    Bind   Vis      Ndx Name
-     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
-     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS provider.c
-     2: 0000000000000000     0 SECTION LOCAL  DEFAULT    1 .text
-     3: 0000000000000000    31 FUNC    LOCAL  DEFAULT    1 update_scratch
-     4: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    3 bias
-     5: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    4 scratch
-     6: 000000000000001f    21 FUNC    GLOBAL DEFAULT    1 add_bias
 ```
 
-- 先看 `bias`。它在 `main.o` 中标为 `UND`，表示本文件需要用到它，定义需要到别处找。`provider.o` 里有同名的全局变量 `bias`。
-- `add_bias` 也是如此，在 `main.o` 里是 `UND`，在 `provider.o` 里是已定义的函数。链接器按名字把引用和定义对应起来。表里的 `Num` 是各张符号表独立的编号。
+- `bias`（第 4 项）和 `add_bias`（第 6 项）都是 `UND`，说明它们在 `main.o` 里只有引用、没有定义，需要链接时去别处找。
+- 已定义的符号只有 `bias_ptr`（`Ndx = 3`、`Size = 8`）和 `main`（`Ndx = 1`、`Size = 34`）。
 
-接下来先找 **留给 `bias_ptr` 的空间**。展开节表：
+再展开 `main.o` 的节表，把符号表里的 `Ndx`、`Value` 对到具体的节和文件偏移：
 
 ```bash
 $ readelf -W -S main.o
@@ -133,7 +123,7 @@ There are 14 section headers, starting at offset 0x2a0:
 Section Headers:
   [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
-  [ 1] .text             PROGBITS        0000000000000000 000040 000022 00  AX  0   0  1   <=== 注：main, add_bias 对应这里
+  [ 1] .text             PROGBITS        0000000000000000 000040 000022 00  AX  0   0  1   <=== 注：main 对应这里
   [ 2] .rela.text        RELA            0000000000000000 0001c8 000030 18   I 11   1  8
   [ 3] .data             PROGBITS        0000000000000000 000068 000008 00  WA  0   0  8   <=== 注：bias_ptr 对应这里
   [ 4] .rela.data        RELA            0000000000000000 0001f8 000018 18   I 11   3  8
@@ -153,19 +143,38 @@ Key to Flags:
   D (mbind), l (large), p (processor specific)
 ```
 
-`main.o` 的符号表中 `bias_ptr` 的 `Ndx = 3` 对应 `.data`，`Value = 0x0` 表示它从节开头起占 8 字节（`Size = 8`）。从节表中显示，`.data` 从文件偏移 `0x68` 开始，所以这 8 字节也从 `main.o` 的 `0x68` 开始。链接时要存进这块空间的是 `bias` 的地址。用同样的方法还能找到 `main`，它从 `.text` 的开头开始。
+把符号表和节表合起来，可以确定 `main.o` 中的三组对应关系：
 
-节表中的重定位记录：
+1. **`bias_ptr` 的空位（`.data`）**：`Ndx = 3` 对应 `[3] .data`（`Off = 0x68`），`Value = 0x0`、`Size = 8`，说明 `bias_ptr` 占满 `.data` 的 8 字节（文件偏移 `0x68`），等着链接时填入 `bias` 的地址。
+2. **`main` 的代码（`.text`）**：`Ndx = 1` 对应 `[1] .text`（`Off = 0x40`），`Value = 0x0`、`Size = 34`（即 `0x22`），说明整个 `.text` 节被 `main` 占满；`main.o` 里没有 `add_bias` 函数体，只在 `main` 内部留了调用它的空位。
+3. **重定位表（`.rela.data` 与 `.rela.text`）**：
+   - `[4] .rela.data` 的 `Inf = 3` 指向 `.data`，`Lk = 11` 关联 `.symtab`，共 `1` 条记录（对应修补 `bias_ptr`）。
+   - `[2] .rela.text` 的 `Inf = 1` 指向 `.text`，`Lk = 11` 关联 `.symtab`，共 `2` 条记录（包含修补 `add_bias` 调用指令的那条）。
 
-- `.rela.data` 是数据节 `.data` 的对应 **重定位区**，看 `Inf = 3` 指向 `.data` 即可说明，所以查指针要看 `.rela.data`。
-- `.rela.text` 相应的是 `.text` 的 **重定位区**, `Inf = 1` 指向 `.text`。
+> [!NOTE]
+> 节表中的 `Size` 和 `ES`（Entry Size，单条记录占用的字节数）都是省略了 `0x` 前缀的十六进制数。每条 `RELA` 记录占 `0x18`（24）字节，按 `Size / ES` 计算：`.rela.data` 为 `0x18 / 0x18 = 1` 条，`.rela.text` 为 `0x30 / 0x18 = 2` 条。
 
-这两个重定位节都通过 `Lk = 11` 关联本文件的符号表 `.symtab `。用节大小除以每条记录的大小 `ES = 0x18`，可知它们分别有 1 条和 2 条记录。 这也进一步和符号表的关联对应上了。
+### 2. `provider.o`：从符号表到节表
 
-> [!NOTE] 
-> 这里节表中的 `Size` 和 `ES`（Entry Size，单条记录占用的字节数）都是省略了 `0x` 前缀的十六进制数。每条 `RELA` 记录占 `0x18`（24）字节，按 `Size / ES` 计算：`.rela.data` 的 `Size = 0x18`（24 字节），对应 `0x18 / 0x18 = 1` 条；`.rela.text` 的 `Size = 0x30`（48 字节），对应 `0x30 / 0x18 = 2` 条。
- 
-下一步查 `provider.o` 的节表，找出 **`bias` 本身在哪里**，同时定位 `add_bias` 的函数实现。
+接着用同样的方法查 `provider.o`，先看它的符号表：
+
+```bash
+$ readelf -W -s provider.o
+
+Symbol table '.symtab' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS provider.c
+     2: 0000000000000000     0 SECTION LOCAL  DEFAULT    1 .text
+     3: 0000000000000000    31 FUNC    LOCAL  DEFAULT    1 update_scratch
+     4: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    3 bias             <=== 注：main.o 缺失的定义
+     5: 0000000000000000     4 OBJECT  GLOBAL DEFAULT    4 scratch
+     6: 000000000000001f    21 FUNC    GLOBAL DEFAULT    1 add_bias         <=== 注：main.o 缺失的定义
+```
+
+`main.o` 缺少的两个全局定义都在这里：`bias`（第 4 项）和 `add_bias`（第 6 项）。（注意两张符号表的 `Num` 是各自独立编号的。）
+
+再查 `provider.o` 的节表，把它们定位到文件中的具体字节：
 
 ```bash
 $ readelf -W -S provider.o
@@ -193,63 +202,66 @@ Key to Flags:
   D (mbind), l (large), p (processor specific)
 ```
 
-对照 `provider.o` 的符号表（`.symtab`）和上面这张节表，按 `Ndx`（所在节）、`Value`（节内偏移）和节表的 `Off`（节在文件中的起始偏移），定位出两个定义在文件里的准确位置：
+对照 `provider.o` 的符号表和节表：
 
-1. **定位变量 `bias`**：
-   - 符号表第 4 项给出 `Ndx = 3`、`Value = 0x0`、`Size = 4`。
-   - `Ndx = 3` 对应节表的 `[3] .data`；`Value = 0x0` 表示它在 `.data` 开头（节内偏移为 0），占 4 字节（即 `int bias = 7;`）。
-   - 节表显示 `.data` 的文件偏移 `Off = 0x74`，所以 `bias` 存放在 `provider.o` 文件偏移 `0x74 + 0x0 = 0x74` 起的 4 字节里。
-2. **定位函数 `add_bias`**：
-   - 符号表第 6 项给出 `Ndx = 1`、`Value = 0x1f`、`Size = 21`。
-   - `Ndx = 1` 对应节表的 `[1] .text`；`Value = 0x1f`（31 字节）表示它并不是从 `.text` 开头放起的，而是排在占 31 字节的 `update_scratch` 后面，自身机器指令占 21 字节。
-   - 节表显示 `.text` 的文件偏移 `Off = 0x40`，加上节内偏移 `0x1f`，可知 `add_bias` 的机器指令从 `provider.o` 文件偏移 `0x40 + 0x1f = 0x5f` 开始，共占 21 字节。
+1. **定位变量 `bias`**：第 4 项给出 `Ndx = 3`、`Value = 0x0`、`Size = 4`，对应 `[3] .data`（`Off = 0x74`），所以 `bias`（初值为 `7`）占满文件偏移 `0x74` 起的 4 字节，实际上一个 int 数据类型确实占据 4 字节。
+2. **定位函数 `add_bias`**：第 6 项给出 `Ndx = 1`、`Value = 0x1f`、`Size = 21`，对应 `[1] .text`（`Off = 0x40`）。因为前面排了占 31 字节的 `update_scratch`，`add_bias` 的机器指令从文件偏移 `0x40 + 0x1f = 0x5f` 开始、共占 21 字节（`31 + 21 = 52 = 0x34`，正好占满 `.text`）。
 
-回到 `bias_ptr = &bias`，现在“引用方”和“定义方”两处位置都找到了：
-- `main.o` 的 `.data` 开头留了 8 字节（文件偏移 `0x68`）准备存 `bias` 的地址，而 `provider.o` 的 `.data` 开头占了 4 字节（文件偏移 `0x74`）存着 `bias` 本身（初值为 `7`）。
-- 函数调用也是同理，`main.o` 在 `.text` 里留了调用空位，等着链接后指向 `provider.o` 里的 `add_bias` 指令。
+```text
+.text (Total Size: 0x34 = 52 bytes, Address: 0x0 before link)
 
-接下来检查 `main.o` 留给链接器的重定位记录。在 `.rela.data` 里核对要修补的位置是不是 `.data` 开头（`Offset = 0x0`），要找的变量是不是 `bias`。函数调用也按这个思路查，在 `.rela.text` 里找引用 `add_bias` 的记录，再对照反汇编，看它对应 `main` 里的哪条调用指令。
+File Off:   0x40                             0x5f                   0x74
+Sec  Off:   +0x00                            +0x1f                  +0x34
+            +--------------------------------+----------------------+
+            | update_scratch()               | add_bias()           | -> .data (0x74)
+            | 31 bytes (0x1f)                | 21 bytes (0x15)      |
+            +--------------------------------+----------------------+
+```
+
+### 3. 两边的位置对照
+
+现在“引用方”和“定义方”的对应位置已经全部找齐：
+- **数据引用（`bias_ptr = &bias`）**：`main.o` 的 `.data`（偏移 `0x68`）留了 8 字节空位，`provider.o` 的 `.data`（偏移 `0x74`）存着 `bias = 7`。
+- **函数调用（`add_bias()`）**：`main.o` 的 `.text`（偏移 `0x40`）由 `main` 占满并在内部留了调用空位，`provider.o` 的 `.text`（偏移 `0x5f`）存放着 `add_bias` 的指令。
 
 ```text
            main.o (引用方)                             provider.o (定义方)
 
-+----------------------------------------+
-| .rela.data (Off: 0x1f8, 1 entry)       |  <-- 下一步核对:
-+----------------------------------------+      Offset=0x0 是否修补 bias_ptr? 引用的是否是 bias?
-                    |
-                    | Inf=3 (修补 .data)
-                    v
-+----------------------------------------+         +----------------------------------------+
-| .data (Off: 0x68, Size: 0x08 = 8B)     |         | .data (Off: 0x74, Size: 0x04 = 4B)     |
-|   +0x00 (Off 0x68, 8B, full):          |         |   +0x00 (Off 0x74, 4B, full):          |
-|     bias_ptr = [ ???????? ]  --------->|-------->|---> bias = 7                           |
-+----------------------------------------+         +----------------------------------------+
++------------------------------------+
+| .rela.data (Off 0x1f8, 1 entry)    |
++------------------------------------+
+                  | Inf=3
+                  v
++------------------------------------+       +------------------------------------+
+| .data (Off 0x68, Size 0x08 / 8B)   |       | .data (Off 0x74, Size 0x04 / 4B)   |
+|   bias_ptr = [ ???????? ]  ........|......>|   bias = 7           (0x74, 4B)    |
++------------------------------------+       +------------------------------------+
 
-+----------------------------------------+         +----------------------------------------+
-| .text (Off: 0x40, Size: 0x22 = 34B)    |         | .text (Off: 0x40, Size: 0x34 = 52B)    |
-|   +0x00 (Off 0x40, 34B, full): main()  |         |   +0x00 (Off 0x40, 31B):               |
-|   `- inside main(): call [ ???? ] ---->|---------|--+  update_scratch()                   |
-|      (no add_bias body; it is UND)     |         |  |  +0x1f (Off 0x5f, 21B): (31+21=52B) |
-+----------------------------------------+         |  +---> add_bias()                      |
-                    ^                              +----------------------------------------+
-                    | Inf=1 (修补 .text)
-                    |
-+----------------------------------------+
-| .rela.text (Off: 0x1c8, 2 entries)     |  <-- 下一步核对:
-+----------------------------------------+      找引用 add_bias 的记录 + 对照反汇编定位 call 指令
++------------------------------------+       +------------------------------------+
+| .text (Off 0x40, Size 0x22 / 34B)  |       | .text (Off 0x40, Size 0x34 / 52B)  |
+|   main()  (0x40, 34B)              |       |   update_scratch()   (0x40, 31B)   |
+|   `- call [ ???? ]  ...............|......>|   add_bias()         (0x5f, 21B)   |
++------------------------------------+       +------------------------------------+
+                  ^ Inf=1
+                  |
++------------------------------------+
+| .rela.text (Off 0x1c8, 2 entries)  |
++------------------------------------+
 ```
 
-接下来用两条命令把 `main.o` 里的“待修补清单”和“代码里的空位”对照起来：
+## 查看重定位表与代码空位
+
+接下来用两条命令，把 `main.o` 里的**重定位记录**和**反汇编出来的指令空位**对照起来：
 
 ```bash
 readelf -W -r main.o
 objdump -d -r main.o
 ```
 
-- `readelf -W -r`：列出**全局重定位清单**，说明各个节里有哪些偏移要修补、各引用了哪个符号。
-- `objdump -d -r`：反汇编 `.text`，把代码节的重定位记录直接贴到**对应的机器指令下面**，看清要改的是哪几个字节。
+- `readelf -W -r`：列出**重定位表**，看清每个节有哪些偏移需要回填、各引用了哪个符号。
+- `objdump -d -r`：反汇编 `.text`，把代码节的重定位记录直接贴到**对应的机器指令下面**，看清要改写哪几个字节。
 
-## 先看全局重定位清单
+### 1. 查看重定位表
 
 ```bash
 $ readelf -W -r main.o
@@ -279,7 +291,7 @@ Relocation section '.rela.eh_frame' at offset 0x210 contains 1 entry:
 > | `Symbol's Value` | 被引用符号在**本文件** `.symtab` 里的 `Value`。`add_bias`、`bias` 是 `UND` 显示 `0`；`bias_ptr` 定义在 `.data` 开头，节内偏移也是 `0`。 |
 > | `Symbol's Name + Addend` | 目标符号名 + 显式加数（`RELA` 条目自带的修正值）。 |
 
-把清单里的记录逐条对回源码：
+把重定位表里的记录逐条对回源码：
 
 1. **`.rela.data`（1 条，`Inf = 3` 修补 `.data`）**：
    - `Offset = 0x0`（文件偏移 `0x68 + 0x0 = 0x68`），类型 `R_X86_64_64`，引用 `bias + 0`。
@@ -289,47 +301,47 @@ Relocation section '.rela.eh_frame' at offset 0x210 contains 1 entry:
    - `Offset = 0x12`（文件偏移 `0x40 + 0x12 = 0x52`），类型 `R_X86_64_PC32`，引用 `bias_ptr - 4`，对应读取指针 `bias_ptr`。
 3. **`.rela.eh_frame`（1 条）**：用于关联栈展开信息与 `.text`，不涉及源码里的业务引用，先忽略即可。
 
-把上面字段拆解和 4 条记录在 `main.o` 里的对应关系画成图：
+> [!NOTE]
+> **为什么 `main` 只有一个函数（34 字节），`.rela.text` 却有 2 条重定位记录？**
+> - **重定位按“指令中的待填字节空位”计数，而不是按函数个数**：`main` 占满 `main.o` 的 `.text`（`0x0`～`0x21`，共 34 字节），但函数体内部同时引用了 `add_bias` 和 `bias_ptr`，在机器码的 `+0x9` 与 `+0x12` 处各自留了 4 字节待填位移。即便 `bias_ptr` 定义在 `main.o` 自己的 `.data` 中，链接前 `.text` 与 `.data` 的最终虚拟地址也尚未确定，编译器算不出两节之间的相对距离，所以同样需要一条重定位记录。
+> - **注意区分两个文件的 `0x40`**：此处 `0x40 + 0x9 = 0x49` 中的 `0x40` 是 **`main.o`** 的 `.text` 文件起点（待修补的空位在 `main.o` 内）。
+
+把 `main.o` 里 `main()` 这 34 字节展开，就能看到同一个函数内部为什么对应两条重定位记录：
 
 ```text
-1. 单条 RELA 记录的字段拆解（以 .rela.text 第 1 条为例）：
+main.o: .text (Total Size: 0x22 = 34 bytes, 只有 main() 一个函数)
 
-  Target (要修补的位置)       RELA entry (readelf -W -r)               .symtab (Lk=11) & 源码
-+------------------------+    +----------------------------------+    +---------------------------+
-| [1] .text (Off=0x40)   |    | Offset: 0x09  (Inf=1 -> .text)   |    | .symtab (Lk=11)           |
-|  +0x09 (file 0x49, 4B) |<---|--- Off 0x40 + 0x09 = 0x49        |    |                           |
-|  slot: [ ???? ] (4B)   |    | Info:   00000006_00000004        |    |                           |
-+------------------------+    |  |- hi 32b: 6 (sym index) -------|--->| [6] add_bias (UND, Val=0) |
-                              |  `- lo 32b: 4 (PLT32, write 4B)  |    |     + Addend (-4)         |
-                              | Addend: -4                       |    |     => C: add_bias()      |
-                              +----------------------------------+    +---------------------------+
-
-2. main.o 全部 4 条重定位记录总览：
-
-  Target Section (待修补位置)   Relocation Table (main.o)              .symtab (Lk=11) & 源码语义
-+---------------------------+   +----------------------------------+   +----------------------------------+
-| [1] .text (Off=0x40, 34B) |   | .rela.text (Off=0x1c8, Inf=1)    |   | .symtab (Lk=11)                  |
-|  +0x09 (file 0x49, 4B) <--|---|--- 0x09 | sym=6 | PLT32(4B) | -4-|-->| [6] add_bias (UND) -> add_bias() |
-|  +0x12 (file 0x52, 4B) <--|---|--- 0x12 | sym=3 | PC32(4B)  | -4-|-->| [3] bias_ptr (Ndx=3, Val=0)      |
-+---------------------------+   +----------------------------------+   |     => C: read ptr (*bias_ptr)   |
-                                                                       +--------+-------------------------+
-              +-----------------------------------------------------------------+
-              |  Ndx=3 -> .data + 0x00 (defined in main.o, still needs &bias)
-              v
-+---------------------------+   +----------------------------------+   +----------------------------------+
-| [3] .data (Off=0x68, 8B)  |   | .rela.data (Off=0x1f8, Inf=3)    |   | .symtab (Lk=11)                  |
-|  +0x00 (file 0x68, 8B) <--|---|--- 0x00 | sym=4 | 64(8B)    | +0-|-->| [4] bias (UND, Val=0)            |
-|  (slot of bias_ptr)       |   +----------------------------------+   |     => C: int *bias_ptr = &bias  |
-+---------------------------+                                          +----------------------------------+
-
-+---------------------------+   +----------------------------------+   +----------------------------------+
-| [9] .eh_frame (Off=0xc0)  |   | .rela.eh_frame (Off=0x210, Inf=9)|   | .symtab (Lk=11)                  |
-|  +0x20 (file 0xe0, 4B) <--|---|--- 0x20 | sym=2 | PC32(4B)  | +0-|-->| [2] .text (Ndx=1, Val=0)         |
-|  (Size=56B, unwind info)  |   +----------------------------------+   |     => stack unwind (ignore)     |
-+---------------------------+                                          +----------------------------------+
+File Off:  0x40        0x49       0x4d      0x52       0x56              0x62
+Sec  Off:  +0x00       +0x09      +0x0d     +0x12      +0x16             +0x22
+           +-----------+----------+---------+----------+-----------------+
+           | prologue  | hole #1  | mov+opc | hole #2  | cmp / setne ... |
+           | ... + e8  | 00000000 | 89c2... | 00000000 | 8b00 ... + c3   |
+           +-----------+----------+---------+----------+-----------------+
+                            ^                    ^
+                            |                    +--- .rela.text [1]: Offset=0x12
+                            |                         (R_X86_64_PC32: bias_ptr - 4)
+                            +--- .rela.text [0]: Offset=0x9
+                                 (R_X86_64_PLT32: add_bias - 4)
 ```
 
-## 再对照具体机器指令
+把上面 3 处业务重定位整体在 `main.o` 里的指向关系画成图（`.rela.eh_frame` 略）：
+
+```text
+  待修补空位 (main.o)              RELA 记录 [Offset | Type | Addend]      目标符号 (Info -> .symtab)
++----------------------------+
+| .text (Off=0x40)           |
+|  +0x09 (4B): add_bias()    |<--Inf=1-- [ 0x09 | PLT32 | -4 ] --sym[6]-->  add_bias (UND -> provider.o)
+|  +0x12 (4B): read bias_ptr |<--Inf=1-- [ 0x12 | PC32  | -4 ] --sym[3]-->  bias_ptr (main.o: .data+0x00)
++----------------------------+                                                  |
+               +----------------------------------------------------------------+
+               v
++----------------------------+
+| .data (Off=0x68)           |
+|  +0x00 (8B): bias_ptr slot |<--Inf=3-- [ 0x00 | 64    | +0 ] --sym[4]-->  bias     (UND -> provider.o)
++----------------------------+
+```
+
+### 2. 对照具体机器指令
 
 ```bash
 $ objdump -d -r main.o
@@ -357,21 +369,61 @@ Disassembly of section .text:
 ```
 
 > [!TIP]
-> **怎么读 `objdump -d -r` 的排版与 `-0x4`**
+> **怎么读反汇编 `.text`: `objdump -d -r` 的排版与 `-0x4`？**
 >
 > - 每条指令最左边的数字（如 `8:`、`f:`）是指令在 `.text` 内的起始偏移，中间是机器码字节，右边是汇编。加上 `-r` 后，需要重定位的指令下方会紧跟一行缩进的重定位记录（如 `9:`、`12:`），正好指明“从哪一字节开始填”。
-> - **为什么占位字节写成 `00 00 00 00`、`call` 却显示 `call d`？** 因为此时位移还未填写（值为 `0`），反汇编器按“下一条指令地址 `0xd` + 位移 `0`”算出目标就是 `0xd`。
-> - **为什么 `Addend` 都是 `-0x4`？** 在 x86-64 上，CPU 执行 `call` 或 `%rip` 相对寻址时，基准点不是 4 字节空位的起点（`0x9`、`0x12`），而是**下一条指令的起点**（`0xd`、`0x16`）。待填字节的起点比基准点早 4 字节，所以记录里用 `-0x4` 抵消这段距离。
+> 
+> **为什么占位字节写成 `00 00 00 00`、`call` 却显示 `call d`？**
+> - 因为此时位移还未填写（值为 `0`），反汇编器按“下一条指令地址 `0xd` + 位移 `0`”算出目标就是 `0xd`。
+> 
+> **`Addend = -4` 到底是什么意思？** 
+> - **它的作用是** 把链接器的改写位置 `P` 校准到 CPU 真正算相对位移的基准点 `P + 4`（下一条指令起点）：
+>   - 链接器按固定公式 **`目标地址 S + Addend - 修补位置 P`** 计算要填入 4 字节空位的值，其中 `P` 是空位起点（如 `call` 的 `0x9`、`mov` 的 `0x12`）。
+>   - 但 CPU 运行到这条指令、真正计算跳转或 `%rip` 相对地址时，指令指针 `%rip` 已经越过这 4 字节空位指向**下一条指令**（`0xd`、`0x16`，即 **`P + 4`**），所以 CPU 实际算的是 `(P + 4) + 填入的位移`。
+>   - 要让 `(P + 4) + 填入的位移 = S`，空位里必须填入 **`S - (P + 4)`**，改写一下就是 **`S + (-4) - P`**——这就是记录里写 `add_bias-0x4`、`bias_ptr-0x4` 的原因（`-0x4` 用来抵消 `P` 到下一条指令 `P + 4` 这 4 字节的偏移差）。下文链接成 `app-exec` 后，`call` 填入的 `0x34` 正好等于 `0x401147 + (-4) - 0x40110f`。
 
-结合反汇编，源码 `return add_bias() == *bias_ptr ? 0 : 1;` 在指令层面的修补逻辑就很清楚了：
+结合上面的反汇编，源码 `return add_bias() == *bias_ptr ? 0 : 1;` 在指令层面上为什么需要留空位、又由谁来补，就能一条条对上：
 
-1. **调用 `add_bias()`（`0x8` 处的 `call`）**：
-   - 指令占 5 字节：`e8` 是 `call` 操作码，后面的 `00 00 00 00` 从 `.text + 0x9` 开始，对应重定位行 `9: R_X86_64_PLT32 add_bias-0x4`。链接后这 4 字节会被改成到 `add_bias` 的相对跳转位移。
-2. **读取 `*bias_ptr`（`0xf` 和 `0x16` 两条 `mov`）**：
-   - 第 1 步（`0xf` 处 `48 8b 05 00 00 00 00`）：先读出指针变量 `bias_ptr` 自己存的值（即 `&bias`），放进 `%rax`。前 3 字节是指令编码，后 4 个 `00` 从 `.text + 0x12` 开始，由 `12: R_X86_64_PC32 bias_ptr-0x4` 修补。
-   - 第 2 步（`0x16` 处 `8b 00`）：`mov (%rax),%eax` 按 `%rax` 里的地址再读一次内存，取出 `bias` 的值 `7`。这条指令本身不需要重定位，它依赖前一步先找对 `bias_ptr`，以及 `.data + 0x0` 先填好 `&bias`。
+首先，**调用 `add_bias()`（`0x8` 处的 `call` 指令）**：
+- `add_bias` 定义在另一个文件 `provider.o`（符号表里是 `UND`），编译 `link_main.c` 时还不知道它将来在内存的哪个地址。
+- 因此这条 5 字节指令里，第 1 字节 `e8` 是 `call` 操作码，后面 4 字节（从 `.text + 0x9` 开始）只能先填 `00 00 00 00` 占位；下方紧跟的 `9: R_X86_64_PLT32 add_bias-0x4` 就是给链接器留的修补记录——链接时把这 4 字节改写成跳到 `add_bias` 的相对位移。
 
-**小结**：源码里实际对应 3 处业务重定位——`add_bias()` 占 1 处（`.text + 0x9`），`*bias_ptr` 需要两级配合（`.text + 0x12` 找到 `bias_ptr`，`.data + 0x0` 让 `bias_ptr` 指向 `bias`）。其中 `bias_ptr` 已经定义在 `main.o` 里，而 `add_bias` 和 `bias` 还是 `UND`。所以下一步如果不传 `provider.o` 直接链接，也只会卡在缺失 `add_bias` 和 `bias` 的这两处上。
+其次，**读取 `*bias_ptr`（`0xf` 和 `0x16` 两条 `mov` 指令）**。因为指针解引用跨了 `main.o (.text)`、`main.o (.data)` 和 `provider.o (.data)` 三处，先看链接前、链接后到运行时的“两级配合”关系：
+
+```text
+1. 链接前（main.o + provider.o）：一共有 2 个空位等着填
+
+   main.o (.text)                    main.o (.data)                provider.o (.data)
+  +------------------------------+  +--------------------------+  +--------------------+
+  | 0x0f: mov [????](%rip), %rax |  | bias_ptr = [ ???????? ]  |  | bias = 7           |
+  | 0x16: mov (%rax), %eax       |  +--------------------------+  | (07 00 00 00)      |
+  +------------------------------+               ^                +--------------------+
+               ^                                 |
+               | (.rela.text: Offset=0x12)       | (.rela.data: Offset=0x0)
+               | 缺: 到 bias_ptr 的相对位移       | 缺: bias 的地址 (&bias)
+
+2. 链接后（生成 app-exec）：两个空位都填上了，整条指针链就接通了
+
+  +------------------------------+     +--------------------------+     +--------------------+
+  | 0x0f: mov [disp](%rip), %rax |---->| bias_ptr = [ &bias ]     |---->| bias = 7           |
+  | 0x16: mov (%rax), %eax       |     +--------------------------+     +--------------------+
+  +------------------------------+
+        (第 1 级重定位: 找准 bias_ptr)       (第 2 级重定位: 指向 bias)
+
+3. 运行时：CPU 顺着接通的链条分两步取值
+
+  第 1 步 (0x0f: mov disp(%rip), %rax) : 找到 bias_ptr，把里面存的 &bias 读进 %rax
+  第 2 步 (0x16: mov (%rax), %eax)     : 按 %rax 里的地址读内存，取出 7 放进 %eax（无需重定位）
+```
+
+对照上图，再看这两条 `mov` 指令在字节层面怎么落位：
+- **第 1 步：读出指针变量 `bias_ptr` 里存的地址（`0xf` 处 `mov 0x0(%rip), %rax`）**。
+  - 虽然 `bias_ptr` 就定义在 `main.o` 自己的 `.data` 中，但链接前 `.text` 和 `.data` 的最终内存地址都还没定，编译器算不出这条指令离 `bias_ptr` 有多远。
+  - 于是前 3 字节 `48 8b 05` 是指令编码，后面从 `.text + 0x12` 开始先填 4 个 `00` 占位，并配上 `12: R_X86_64_PC32 bias_ptr-0x4`。链接后，这条指令就能准确把 `bias_ptr` 中保存的 `&bias` 读进 `%rax`。
+- **第 2 步：顺着 `%rax` 里的地址取出 `bias` 的值（`0x16` 处 `mov (%rax), %eax`）**。
+  - 这条 2 字节指令 `8b 00` 只按寄存器 `%rax` 里的地址间接读内存，指令本身不直接写符号名或偏移，所以**不需要重定位**——只要前一步找对了 `bias_ptr`，且 `.data + 0x0` 已经被 `.rela.data` 填好了 `&bias`，运行时就能顺着 `%rax` 取出 `7`。
+
+因此，源码里实际对应 3 处业务重定位——`add_bias()` 占 1 处（`.text + 0x9`），`*bias_ptr` 需要两级配合（`.text + 0x12` 找到 `bias_ptr`，`.data + 0x0` 让 `bias_ptr` 指向 `bias`）。其中 `bias_ptr` 已经定义在 `main.o` 里，而 `add_bias` 和 `bias` 还是 `UND`。所以下一步如果不传 `provider.o` 直接链接，也只会卡在缺失 `add_bias` 和 `bias` 的这两处上。
 
 ## 对照链接失败与成功
 
