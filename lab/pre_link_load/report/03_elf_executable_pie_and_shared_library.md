@@ -1,11 +1,16 @@
 ---
 creat_time: 2026-11-29
-last_edit_time: 2026-12-09
+last_edit_time: 2026-12-11
 description: 用同一组 C 源码构建普通可执行文件、PIE 和共享库，并用 ELF 字段区分三者。
 ---
 # 第 3 部分：普通可执行文件、PIE 与共享库
 
 [第 2 部分](02_link_and_relocation.md)用 `link_main.c` 和 `provider.c` 构建了普通可执行文件 `app-exec`。这一部分用 Linux 上的 GCC 和 GNU Binutils 继续实验，比较三种链接产物的 ELF 字段。
+
+先对齐本节高频出现的两个缩写：
+
+- **PIC（Position-Independent Code，位置无关代码）**：指令和寻址不依赖固定内存地址，因此被加载到虚拟内存的任意位置都能正常运行，是共享库（`.so`）的基础。
+- **PIE（Position-Independent Executable，位置无关可执行文件）**：把位置无关机制用到**主程序可执行文件**上，让程序每次启动时都能被加载到随机基址（配合地址空间布局随机化 ASLR）；相对地，第 2 部分用 `-fno-pie` / `-no-pie` 构建的 `app-exec` 则是装载地址固定的普通可执行文件。
 
 ## 显式控制代码生成和链接
 
@@ -24,21 +29,24 @@ printf 'PIE exit status: %s\n' "$?"
 ```
 
 > [!TIP]
-> **这些选项分别在哪一步生效**
+> **编译选项与链接选项分别管什么？**
 >
-> | 阶段     | 选项                               | 本实验的用途                                                                        |
-> | -------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
-> | 代码生成 | `-fno-pie`、`-fPIE`、`-fPIC` | 分别用于普通可执行文件的输入、PIE 的输入、共享库的输入。这里的 PIC 指位置无关代码。 |
-> | 链接     | `-no-pie`、`-pie`、`-shared` | 分别生成普通可执行文件、位置无关可执行文件、共享库。                                |
+> 这里的构建分成两步：
+>
+> **1. 编译（`gcc -c`）** 以 `.c` 源文件为输入、产出 `.o` 目标文件；
+>
+> **2. 链接**以上一步的 `.o` 为输入、产出最终 ELF 产物。
+>
+> | 阶段 | 输入 → 输出     | 选项                                 | 作用与区别                                                                                                                                    |
+> | ---- | ---------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+> | 编译 | `.c` → `.o` | `-fno-pie`                         | 按固定装载地址生成 `.o`，搭配 `-no-pie` 链接成普通可执行文件。                                                                            |
+> | 编译 | `.c` → `.o` | `-fPIE`                            | 生成位置无关代码（主程序整体基址可随机化，但假定自身全局符号不被外部覆盖，仍可直接相对寻址），搭配 `-pie` 链接成 PIE。                      |
+> | 编译 | `.c` → `.o` | `-fPIC`                            | 生成完全位置无关代码（PIC，全局符号通过全局偏移表 GOT 间接寻址，以兼容共享库的符号覆盖与任意地址加载规则），搭配 `-shared` 链接成 `.so`。 |
+> | 链接 | `.o` → ELF    | `-no-pie` / `-pie` / `-shared` | 分别把 `.o` 链接成普通可执行文件、位置无关可执行文件（PIE）、共享库（`.so`）。                                                            |
 
-## 用 ELF 证据判断文件类型
+## 文件类型
 
-```bash
-file main.o main.pie.o provider.pic.o app-exec app-pie libprovider.so
-readelf -h main.o main.pie.o provider.pic.o app-exec app-pie libprovider.so
-readelf -W -l app-exec app-pie libprovider.so
-readelf -W -d app-exec app-pie libprovider.so
-```
+先查看这六个文件的文件类型：
 
 ```bash
 $ file main.o main.pie.o provider.pic.o app-exec app-pie libprovider.so
@@ -52,10 +60,17 @@ libprovider.so: ELF 64-bit LSB shared object, x86-64, version 1 (SYSV), dynamica
 
 `file` 先给出分类。三个 `.o` 都是 `relocatable`，三个链接产物分别是 `executable`、`pie executable` 和 `shared object`。接着用 `readelf` 找到 ELF 文件里支撑这些判断的字段。
 
-```bash
-$ readelf -h main.o main.pie.o provider.pic.o app-exec app-pie libprovider.so
+## ELF 头显示
 
-File: main.o
+查看普通编译生成的 `main.o`，确认它由 `link_main.c` 经 `-fno-pie` 编译而来，仍处于没有程序头的 `ET_REL` 状态。
+
+```mermaid
+flowchart LR
+    A["初始状态: link_main.c (C 源文件)"] -->|"gcc -fno-pie -c"| B["结束状态: main.o (ET_REL, 程序头=0)"]
+```
+
+```bash
+$ readelf -h main.o
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -76,8 +91,17 @@ ELF Header:
   Size of section headers:           64 (bytes)
   Number of section headers:         14
   Section header string table index: 13
+```
 
-File: main.pie.o
+查看为 PIE 编译的 `main.pie.o`，确认它同样只是 `link_main.c` 经 `-fPIE` 编译得到的 `ET_REL` 目标文件，尚未生成程序头。
+
+```mermaid
+flowchart LR
+    A["初始状态: link_main.c (C 源文件)"] -->|"gcc -fPIE -c"| B["结束状态: main.pie.o (ET_REL, 程序头=0)"]
+```
+
+```bash
+$ readelf -h main.pie.o
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -98,8 +122,17 @@ ELF Header:
   Size of section headers:           64 (bytes)
   Number of section headers:         15
   Section header string table index: 14
+```
 
-File: provider.pic.o
+查看为共享库编译的 `provider.pic.o`，确认它由 `provider.c` 经 `-fPIC` 编译生成，依旧停留在 `ET_REL` 目标文件阶段。
+
+```mermaid
+flowchart LR
+    A["初始状态: provider.c (C 源文件)"] -->|"gcc -fPIC -c"| B["结束状态: provider.pic.o (ET_REL, 程序头=0)"]
+```
+
+```bash
+$ readelf -h provider.pic.o
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -120,8 +153,17 @@ ELF Header:
   Size of section headers:           64 (bytes)
   Number of section headers:         13
   Section header string table index: 12
+```
 
-File: app-exec
+查看普通可执行文件 `app-exec`，确认两个 `.o` 经 `-no-pie` 链接后已合并为带有固定入口（`0x401020`）的 `ET_EXEC` 可执行文件。
+
+```mermaid
+flowchart LR
+    A["初始状态: main.o + provider.o (ET_REL)"] -->|"gcc -no-pie"| B["结束状态: app-exec (ET_EXEC, 入口 0x401020)"]
+```
+
+```bash
+$ readelf -h app-exec
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -142,8 +184,17 @@ ELF Header:
   Size of section headers:           64 (bytes)
   Number of section headers:         28
   Section header string table index: 27
+```
 
-File: app-pie
+查看位置无关可执行文件 `app-pie`，确认两个 `.o` 经 `-pie` 链接后变成了入口为相对偏移（`0x1040`）的 `ET_DYN` 文件。
+
+```mermaid
+flowchart LR
+    A["初始状态: main.pie.o + provider.pie.o (ET_REL)"] -->|"gcc -pie"| B["结束状态: app-pie (ET_DYN PIE, 入口 0x1040)"]
+```
+
+```bash
+$ readelf -h app-pie
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -164,8 +215,17 @@ ELF Header:
   Size of section headers:           64 (bytes)
   Number of section headers:         29
   Section header string table index: 28
+```
 
-File: libprovider.so
+查看共享库 `libprovider.so`，确认 `provider.pic.o` 经 `-shared` 链接后成了没有程序入口（`0x0`）的 `ET_DYN` 共享库。
+
+```mermaid
+flowchart LR
+    A["初始状态: provider.pic.o (ET_REL)"] -->|"gcc -shared"| B["结束状态: libprovider.so (ET_DYN 共享库, 入口 0x0)"]
+```
+
+```bash
+$ readelf -h libprovider.so
 ELF Header:
   Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
   Class:                             ELF64
@@ -188,14 +248,23 @@ ELF Header:
   Section header string table index: 24
 ```
 
-三个 `.o` 都是 `ET_REL`，程序头数量都是 `0`。`-fno-pie`、`-fPIE` 和 `-fPIC` 影响编译器怎样生成代码，这三条编译命令都通过 `-c` 停在目标文件阶段。
+把上面 6 个文件的 ELF 头关键信息与特征对照汇总如下：
 
-三个链接产物中，`app-exec` 的 `Type` 是 `EXEC`。`app-pie` 和 `libprovider.so` 的 `Type` 都是 `DYN`，括号里才分别显示 `Position-Independent Executable file` 和 `Shared object file`。直接读 ELF 头里的 `e_type`，两者存的都是 `ET_DYN`。还要看其他字段才能区分它们。
+| 文件               | 文件类型         | ELF `Type`（`e_type`） | 入口地址（`Entry`） | 程序头数量 |  节数量 | 核心特征                                                    |
+| ---------------- | ---------------- | ---------------------- | ------------------- | ---------: | ------: | ----------------------------------------------------------- |
+| `main.o`         | `relocatable`    | `REL`（`ET_REL`）      | `0x0`               |        `0` |    `14` | `-fno-pie` 编译的未链接目标文件，供 `-no-pie` 链接           |
+| `main.pie.o`     | `relocatable`    | `REL`（`ET_REL`）      | `0x0`               |        `0` |    `15` | `-fPIE` 编译的未链接目标文件，供 `-pie` 链接                 |
+| `provider.pic.o` | `relocatable`    | `REL`（`ET_REL`）      | `0x0`               |        `0` |    `13` | `-fPIC` 编译的未链接目标文件，供 `-shared` 链接              |
+| `app-exec`       | `executable`     | `EXEC`（`ET_EXEC`）    | `0x401020`          |       `13` |    `28` | 普通可执行文件，入口固定为绝对地址 `0x401020`                |
+| `app-pie`        | `pie executable` | `DYN`（`ET_DYN`）      | `0x1040`            |       `13` |    `29` | 位置无关可执行文件（PIE），底层 `e_type` 为 `ET_DYN`，入口为相对偏移 |
+| `libprovider.so` | `shared object`  | `DYN`（`ET_DYN`）      | `0x0`               |       `11` |    `25` | 共享库，底层同样是 `ET_DYN`，无固定程序入口                  |
+
+从表里可以看到两条规律：三个 `.o` 的 `Type` 全是 `ET_REL`、程序头数量都是 `0`，说明 `-fno-pie` / `-fPIE` / `-fPIC` 只影响编译时生成的指令与节内容，文件仍停留在目标文件阶段；三个链接产物则都有程序头，但 `app-pie` 和 `libprovider.so` 在 ELF 头里的 `e_type` 都是 `ET_DYN`（`readelf` 括号里的区分提示还要结合其他字段来确认），下面继续查看程序头和动态表来区分它们。
+
+## 程序头
 
 ```bash
-$ readelf -W -l app-exec app-pie libprovider.so
-
-File: app-exec
+$ readelf -W -l app-exec
 
 Elf file type is EXEC (Executable file)
 Entry point 0x401020
@@ -220,7 +289,7 @@ Program Headers:
 
  Section to Segment mapping:
   Segment Sections...
-   00     
+   00   
    01     .interp 
    02     .interp .note.gnu.property .note.gnu.build-id .note.ABI-tag .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn 
    03     .init .text .fini 
@@ -231,10 +300,18 @@ Program Headers:
    08     .note.gnu.build-id .note.ABI-tag 
    09     .note.gnu.property 
    10     .eh_frame_hdr 
-   11     
+   11   
    12     .init_array .fini_array .dynamic .got .got.plt 
+```
 
-File: app-pie
+> [!TIP]
+> **`readelf -W -l` 参数含义**
+>
+> - `-l`（**小写字母 `l`**，即 `--program-headers` / `--segments`）：显示文件的**程序头表**（Program Headers，描述加载时如何划分 `INTERP`、`LOAD`、`DYNAMIC` 等段）以及底部的**节到段映射**（`Section to Segment mapping`）。注意不要误认成大写 `-I`（`-I` 是显示符号哈希表直方图的 `--histogram`）。
+> - `-W`（即 `--wide`）：以宽格式输出，防止 `VirtAddr`、`PhysAddr` 等 64 位地址列换行或被截断。
+
+```bash
+$ readelf -W -l app-pie
 
 Elf file type is DYN (Position-Independent Executable file)
 Entry point 0x1040
@@ -259,7 +336,7 @@ Program Headers:
 
  Section to Segment mapping:
   Segment Sections...
-   00     
+   00   
    01     .interp 
    02     .interp .note.gnu.property .note.gnu.build-id .note.ABI-tag .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn 
    03     .init .plt .plt.got .text .fini 
@@ -270,10 +347,12 @@ Program Headers:
    08     .note.gnu.build-id .note.ABI-tag 
    09     .note.gnu.property 
    10     .eh_frame_hdr 
-   11     
+   11   
    12     .init_array .fini_array .dynamic .got 
+```
 
-File: libprovider.so
+```bash
+$ readelf -W -l libprovider.so
 
 Elf file type is DYN (Shared object file)
 Entry point 0x0
@@ -304,18 +383,18 @@ Program Headers:
    06     .note.gnu.build-id 
    07     .note.gnu.property 
    08     .eh_frame_hdr 
-   09     
-   10     .init_array .fini_array .dynamic .got .got.plt 
+   09   
+   10     .init_array .fini_array .dynamic .got .got.plt
 ```
 
 先找 `INTERP`。`app-exec` 和 `app-pie` 都指定 `/lib64/ld-linux-x86-64.so.2`，这是启动时使用的动态链接器。`libprovider.so` 的程序头里没有 `INTERP`。这里两个可执行文件都有 `INTERP`，所以这个字段能确认它们指定了同一个解释器，要区分普通可执行文件和 PIE 还得结合其他字段。
 
 再看第一个 `LOAD`。`app-exec` 的 `VirtAddr` 从 `0x400000` 开始，入口地址是 `0x401020`。`app-pie` 的第一个 `LOAD` 从 `0x0` 开始，头里的入口值 `0x1040` 要加上运行时的装载基址才得到实际入口地址。文件里的这些值说明了两者怎样描述装载地址。
 
-```bash
-$ readelf -W -d app-exec app-pie libprovider.so
+## 动态节表
 
-File: app-exec
+```bash
+$ readelf -W -d app-exec
 
 Dynamic section at offset 0x2e48 contains 20 entries:
   Tag        Type                         Name/Value
@@ -339,8 +418,15 @@ Dynamic section at offset 0x2e48 contains 20 entries:
  0x000000006fffffff (VERNEEDNUM)         1
  0x000000006ffffff0 (VERSYM)             0x400450
  0x0000000000000000 (NULL)               0x0
+```
 
-File: app-pie
+> [!TIP]
+> **`readelf -W -d` 参数含义**
+>
+> - `-d`（即 `--dynamic`）：显示 ELF 文件的**动态节**（`.dynamic`，如果文件包含的话），用于查看交给运行时动态链接器的信息，例如依赖的共享库（`NEEDED`）、动态重定位/符号表位置（`RELA`、`SYMTAB`），以及用于识别 PIE 的标记（`FLAGS_1` 中的 `PIE`）。
+
+```bash
+$ readelf -W -d app-pie
 
 Dynamic section at offset 0x2e00 contains 24 entries:
   Tag        Type                         Name/Value
@@ -368,8 +454,10 @@ Dynamic section at offset 0x2e00 contains 24 entries:
  0x000000006ffffff0 (VERSYM)             0x4f0
  0x000000006ffffff9 (RELACOUNT)          4
  0x0000000000000000 (NULL)               0x0
+```
 
-File: libprovider.so
+```bash
+$ readelf -W -d libprovider.so
 
 Dynamic section at offset 0x2e68 contains 17 entries:
   Tag        Type                         Name/Value
@@ -394,11 +482,11 @@ Dynamic section at offset 0x2e68 contains 17 entries:
 
 三个链接产物都有动态表。`app-exec` 和 `app-pie` 都有 `NEEDED libc.so.6`，说明它们都动态依赖 libc。用来确认 PIE 的字段是 `FLAGS_1`。这三份回显里，只有 `app-pie` 显示 `FLAGS_1: NOW PIE`，其中 `PIE` 就是 `DF_1_PIE` 标记。
 
-| 链接产物 | 链接选项 | ELF `Type` | `INTERP` | `FLAGS_1` 中的 `PIE` | 判断 |
-| --- | --- | --- | --- | --- | --- |
-| `app-exec` | `-no-pie` | `ET_EXEC` | 有 | 无 | 普通动态链接可执行文件 |
-| `app-pie` | `-pie` | `ET_DYN` | 有 | 有 | PIE（位置无关可执行文件） |
-| `libprovider.so` | `-shared` | `ET_DYN` | 无 | 无 | 共享库 |
+| 链接产物           | 链接选项    | ELF `Type` | `INTERP` | `FLAGS_1` 中的 `PIE` | 判断                      |
+| ------------------ | ----------- | ------------ | ---------- | ------------------------ | ------------------------- |
+| `app-exec`       | `-no-pie` | `ET_EXEC`  | 有         | 无                       | 普通动态链接可执行文件    |
+| `app-pie`        | `-pie`    | `ET_DYN`   | 有         | 有                       | PIE（位置无关可执行文件） |
+| `libprovider.so` | `-shared` | `ET_DYN`   | 无         | 无                       | 共享库                    |
 
 读这组文件时，先用 `Type` 区分 `.o` 和链接产物。遇到 `ET_DYN`，再看它有没有 `PIE` 标记，以及有没有为启动指定 `INTERP`。[第 4 部分](04_from_link_to_load.md)再用这个 `libprovider.so` 实验动态链接和进程加载。
 
