@@ -4,6 +4,27 @@ last_edit_time: 2026-11-29
 description: 使用 C 语言文件编译成目标文件，使用 ELF 工具分析节表、符号表。
 ---
 
+# 主线概要
+
+开始第 1 部分之前，先看整个 `pre_link_load` 系列（[01](01_obj_from_src_to_elf.md) → [02](02_link_and_relocation.md) → [03](03_elf_executable_pie_and_shared_library.md) → [04](04_from_link_to_load.md)）各自解决什么问题，知道每一步在整条链条中的位置：
+
+```text
+01 单个 .o 文件 (ET_REL)
+   └─ 解决: 文件内部怎么用 节表 + 符号表 找到代码/数据字节 (Off + Value)
+        │
+        ▼  (单独编译一个 .o 时，还不知道别的 .o 在哪，也不知道最终内存地址)
+02 链接与重定位 (多个 .o -> ET_EXEC)
+   └─ 解决: 链接器合并多个 .o 的节、排定虚拟地址，并按 .rela.* 回填指令与数据空位
+        │
+        ▼  (普通可执行文件把地址固定死；若要随机化地址或做成共享库，怎么办？)
+03 普通可执行 / PIE / .so (ET_EXEC vs ET_DYN)
+   └─ 解决: 区分代码生成 (-fPIE/-fPIC) 与链接 (-no-pie/-pie/-shared)，认识位置无关代码
+        │
+        ▼  (依赖 .so 时，部分地址要到程序启动加载时才能确定)
+04 从链接到运行 -> 复盘 Ascend C Hello World
+   └─ 解决: 看懂内核加载 PT_LOAD 与动态链接器接力，最后把这套方法直接用于 NPU 构建产物
+```
+
 # 第 1 部分：从 C 源码读到 ELF
 
 用一个最简单的 C 语言程序 `main.c` 做普通 Linux C 对照。
@@ -33,14 +54,14 @@ mkdir -p $workdir
 cp lab/pre_link_load/src/main.c "$workdir/"
 cd "$workdir"
 
-gcc -E main.c -o main.i						# 预编译
+gcc -E main.c -o main.i						      # 预编译
 gcc -O0 -fno-pie -S main.i -o main.s		# 编译
-gcc -c main.s -o main.o						# 汇编
+gcc -c main.s -o main.o						      # 汇编
 
 # 开始有回显
 gcc -### -no-pie main.o -o app-exec
-gcc -no-pie main.o -o app-exec				# 链接成可执行文件
-./app-exec									# 执行可执行文件
+gcc -no-pie main.o -o app-exec				  # 链接成可执行文件
+./app-exec									            # 执行可执行文件
 echo "$?"
 ```
 
