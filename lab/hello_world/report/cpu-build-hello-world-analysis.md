@@ -1,6 +1,6 @@
 ---
 experiment_time: 2026-12-21
-last_edit_time: 2026-12-24
+last_edit_time: 2026-12-27
 description: 在 WSL2 上构建并运行 CPU 模式的 Ascend C Hello World，结合进程日志、Host 反汇编与调试库头文件追踪每个 Block 的打印过程。
 conclusion: 本次发射由 8 个子进程分别调用本机 x86-64 函数 hello_world()，Block 0 至 7 各打印一次。父进程等待子进程退出后，发射调用返回。
 ---
@@ -12,12 +12,12 @@ conclusion: 本次发射由 8 个子进程分别调用本机 x86-64 函数 hello
 
 构建、运行和文件分析均在 WSL2 的 Ubuntu 24.04.4 LTS（x86-64，无昇腾板卡）上完成。使用 CANN 9.1.0、毕昇（clang 15.0.5）、CMake 3.28.3、GNU readelf 2.42 和 GNU objdump。实验工作目录为 `/mnt/e/github/AI-Kernel-101/lab/hello_world/`。下文的 `$HOME` 表示当前用户的主目录，日志中用它代写安装路径的用户目录部分。
 
-本次构建使用以下两个文件。表中列出各自的 Git 对象 ID，便于核对源码版本。
+本次构建使用以下两个文件：
 
-| 文件 | 用途 | Git 对象 ID |
-| --- | --- | --- |
-| [src/hello_world.cpp](../src/hello_world.cpp) | 定义 Kernel 和 Host 程序入口 `main` | `2e5818380cfbd6ad2e05e652004f3eeea71b45a2` |
-| [src/CMakeLists.txt](../src/CMakeLists.txt) | 指定按 ASC 语言编译源码，生成可执行文件 `demo` | `6b580db8d8c3b9bc507578519ea57e0beb96df6b` |
+| 文件                                         | 用途                                             |
+| -------------------------------------------- | ------------------------------------------------ |
+| [src/hello_world.cpp](../src/hello_world.cpp) | 定义 Kernel 和 Host 程序入口 `main`            |
+| [src/CMakeLists.txt](../src/CMakeLists.txt)   | 指定按 ASC 语言编译源码，生成可执行文件 `demo` |
 
 **Kernel 定义**（[第 11–14 行](../src/hello_world.cpp#L11-L14)）。每个逻辑 Block 用 `GetBlockIdx()` 取得自己的编号，用 `GetBlockNum()` 取得 Block 总数，并打印这两个值。
 
@@ -191,11 +191,25 @@ readelf -W -d cpu-build/build/demo > cpu-build-extra/dynamic.log
 
 ### 2.2 发射点与本机函数
 
-用 GNU objdump 将 `demo` 的反汇编结果写入 `cpu-build-extra/host-gnu.log`。`-d` 展开机器指令，`-C` 还原 C++ 函数名，`--no-show-raw-insn` 省略指令的原始字节。
+用 GNU objdump 将 `demo` 的反汇编结果写入 `cpu-build-extra/host-gnu.log`。
 
 ```bash
 objdump -d -C --no-show-raw-insn cpu-build/build/demo > cpu-build-extra/host-gnu.log
 ```
+
+> [!NOTE]
+> `objdump`（Object Dump）是 GNU Binutils 中的二进制文件分析与反汇编工具，用于查看目标文件（`.o`）、库文件（`.a`/`.so`）和可执行文件的内部内容，最常用来把机器码还原成可读的汇编指令（常常与前文专门解析 ELF 结构信息的 `readelf` 配合使用）。
+>
+> 常用参数：
+>
+> - `-d`（`--disassemble`）：仅反汇编包含机器指令的可执行节（如 `.text`）。
+> - `-D`（`--disassemble-all`）：反汇编所有节（包括非可执行节）。
+> - `-C`（`--demangle`）：将 C++ 修饰符号名还原为可读的函数签名。
+> - `--no-show-raw-insn`：省略指令旁的原始十六进制机器码字节，只保留地址和汇编助记符。
+> - `-S`：若编译时带有 `-g` 调试信息，将源码与对应的汇编指令交错显示。
+> - `-f` / `-h`：查看文件头或各节（Section）的大小与属性；`-s` 以十六进制和 ASCII 打印各节原始内容。
+> - `-t` / `-T`：查看静态或动态符号表；
+> - `-r` / `-R` 查看静态或动态重定位条目。
 
 从源码中 `main` 发射 `hello_world` 的位置入手。`host-gnu.log` 第 229–232 行是 `main` 中引用 `hello_world()` 的指令及随后三条指令。下文反汇编摘录调整了空格，左列为十六进制地址。
 
@@ -206,7 +220,10 @@ objdump -d -C --no-show-raw-insn cpu-build/build/demo > cpu-build-extra/host-gnu
 270a1: call 27d90 <void AscendC::RunKernelFunctionOnCpu<void (*)()>(void (*)(), char const*, unsigned int)>
 ```
 
-按 [Linux x86-64 函数传参约定](../../compile_link_load/report/appendix_x86_64_asm.md#6-hello-world-的函数传参与间接调用)，`lea` 把 `hello_world()` 的地址 `0x26f80` 放到第一个参数寄存器 `%rdi`，`mov $0x8,%edx` 把 Block 数 8 放到第三个参数寄存器。`call` 的目标是 `RunKernelFunctionOnCpu`。也就是说，`main` 把 Kernel 作为函数指针交给了调试框架。
+上汇编可知：`lea` 把 `hello_world()` 的地址 `0x26f80` 放到第一个参数寄存器 `%rdi`，`mov $0x8,%edx` 把 Block 数 8 放到第三个参数寄存器。`call` 的目标是 `RunKernelFunctionOnCpu`。也就是说，`main` 把 Kernel 作为函数指针交给了调试框架。
+
+> [!TIP]
+> 上述汇编的第 2 行，将之前缓存在 `%rbx` 中的 Kernel 符号名字符串地址复制到第 2 个参数寄存器 `%rsi`，传给 `RunKernelFunctionOnCpu` 供调试框架记录和命名日志使用（不参与实际函数跳转执行），可以不做重点分析。
 
 顺着 `0x26f80` 找到 `host-gnu.log` 第 160–184 行的 `hello_world()`。以下保留函数入口、两个打印参数的准备过程和最后的跳转，省略栈帧建立与恢复等指令。
 
@@ -230,11 +247,15 @@ objdump -d -C --no-show-raw-insn cpu-build/build/demo > cpu-build-extra/host-gnu
 26fd3: jmp    31770 <printf@plt>
 ```
 
-函数读取 `block_idx` 和 `sub_block_idx` 等状态，把选出的编号保存在 `%rbx`。`get_block_num()` 返回的总数在 `%rax` 中。跳到 `printf` 前，`%rdi` 指向格式字符串，`%rsi` 和 `%rdx` 分别接收编号和总数，对应源码中的两个 `%ld`。
+上述汇编干了三件事：
+
+- 函数读取 `block_idx` 和 `sub_block_idx` 等状态，把选出的编号保存在 `%rbx`。
+- `get_block_num()` 返回的总数在 `%rax` 中。
+- 跳到 `printf` 前，`%rdi` 指向格式字符串（`"[Block (%ld/%ld)]: Hello World!!!\n"`），`%rsi` 和 `%rdx` 分别接收**当前 Block 编号**和 **Block 总数**，对应源码中的两个 `%ld`。
 
 ### 2.3 函数指针与进程管理
 
-回到 `main` 的 `0x270a1`，`call` 的目标地址是 `0x27d90`。从 `host-gnu.log` 第 1180 行的 `RunKernelFunctionOnCpu` 入口开始，跟踪第一个参数寄存器 `%rdi` 中的函数指针。以下按地址摘出第 1180–1807 行中的指针保存、进程管理、Block 处理和间接调用指令。
+回到 `main` 的 `0x270a1`，`call` 的目标地址是 `0x27d90`。从 `host-gnu.log` 第 1180 行的 `RunKernelFunctionOnCpu` 入口开始，跟踪第一个参数寄存器 `%rdi` 中的函数指针。以下按地址摘出第 1180–1807 行中的**指针保存、进程管理、Block 处理和间接调用**指令。
 
 ```text
 0000000000027d90 <void AscendC::RunKernelFunctionOnCpu<void (*)()>(void (*)(), char const*, unsigned int)>:
@@ -249,7 +270,14 @@ objdump -d -C --no-show-raw-insn cpu-build/build/demo > cpu-build-extra/host-gnu
 2888a: call 31bf0 <AscendCBlockEnd(int, char const*, int, unsigned long const*)@plt>
 ```
 
-`0x27da9` 将函数指针存入栈上的 `-0xe0(%rbp)`，`0x28872` 的 `call *-0xe0(%rbp)` 取出同一个指针并调用。这个函数还调用了 `fork` 和 `waitpid`。按地址排列的指令中，`waitpid` 出现在间接调用之前。要分清哪些指令由父进程执行、哪些由子进程执行，需要查看分支条件。
+上述汇编主要串起了四件事：
+
+- **存下函数指针**：函数一进来（`0x27da9`），先把 `%rdi` 里的 `hello_world()` 地址存到栈上的 `-0xe0(%rbp)`，以免后面调用别的库函数时把它覆盖掉。
+- **创建并回收进程**：通过 `get_process_num`、`set_block_dim` 和 `fork` 创建子进程，并用 `waitpid` 等待子进程退出。
+- **前后包裹调试动作**：在调用前后加上 `AscendCBlockBegin`、`set_ffts_base_addr` 和 `AscendCBlockEnd`。
+- **发起间接调用**：在 `0x28872` 用 `call *-0xe0(%rbp)` 取出前面存好的函数指针，真正执行 `hello_world()`。
+
+但光按地址从上往下看有个反直觉的地方：`waitpid`（`0x28466`）排在调用 `hello_world()`（`0x28872`）前面。要分清究竟哪部分由父进程执行、哪部分由子进程执行，不能只靠指令地址顺序，还得结合源码里的分支条件来看。
 
 ## 3. 调试框架怎样执行各个 Block
 
@@ -321,25 +349,89 @@ void RunKernelFunctionOnCpu(T kernelFunc, const char* funcName, unsigned numBloc
 174                      "][pid " + std::to_string(blks[idx]) + "] exit success!" << std::endl;
 ```
 
-- 第 106–118 行先保存发射传入的 Block 总数，再由 `get_process_num()` 给出循环次数。每轮先调用 `set_block_dim(idx)` 设置当前执行上下文，再调用 `fork()` 创建子进程。
-- 子进程中 `fork()` 返回 0，进入第 122 行的分支。反汇编中间接调用的前后分别有 `AscendCBlockBegin` 和 `AscendCBlockEnd`，对应启用检查时第 142 行的 `kernelFunc(args...)`，执行第 2.2 节的本机 `hello_world()`。子进程在第 154 行退出。
-- 父进程保存每个子进程的 PID，完成创建循环后逐个调用 `waitpid`，检查退出状态并打印 `[SUCCESS]`。
+这段代码把“一个 Kernel 发射，在CPU调试模式下，怎么变成多个子进程各自跑一遍”交代清楚了：
+
+- **父进程循环拉起子进程（第 106–121 行）**：先记下传入的 Block 总数，再通过 `get_process_num()` 拿到要启动的进程数。每轮循环先调用 `set_block_dim(idx)` 把当前编号 `idx` 设进上下文，紧接着 `fork()` 出子进程——这样每个子进程一出生就“自带”自己的编号，父进程则顺手把子进程 PID 记进 `blks[idx]` 和 `procNameMap`。
+- **子进程只管跑完 Kernel 就退出（第 122–155 行）**：`fork()` 在子进程里返回 `0`，所以子进程会直接进入 `if (pid == 0)` 分支。因为当前构建开启了检查（未定义 `ASCENDC_NPUCHK_OFF`），它会先调用 `AscendCBlockBegin` 和 `set_ffts_base_addr`，再执行 `kernelFunc(args...)`（也就是第 2.2 节的本机 `hello_world()`），最后调用 `AscendCBlockEnd`——执行顺序和第 2.3 节反汇编里看到的完全一致。跑完后在第 154 行直接 `exit(0)` 退出，不会再往下跑循环或 `waitpid`。
+- **父进程等所有子进程都起完后再统一收尾（第 168–174 行）**：父进程拿到的 `pid` 不为 `0`，会跳过 `if (pid == 0)`，继续把所有子进程全部 `fork` 出来；等循环结束（`idx >= processNum`），再按 `0` 到 `processNum - 1` 的下标逐个调用 `waitpid` 等待子进程结束，确认退出状态为 `0` 后打印 `[SUCCESS]`。
+
+这也解开了第 2.3 节反汇编里的“倒挂”现象：源码里子进程分支（`122–155` 行）本来就写在 `waitpid`（`168–174` 行）前面，只是编译器安排机器码地址时把子进程分支挪到了靠后的位置，实际执行依然是“子进程先跑完退出，父进程再 `waitpid` 回收”。
+
+```mermaid
+flowchart TD
+    M["main 发射 hello_world (8 个逻辑 Block)"]
+    P1["父进程进入 RunKernelFunctionOnCpu · 记录 block_num 并获取 processNum = 8"]
+    P2["父进程循环 idx = 0..7 · 先 set_block_dim(idx) 再 fork()"]
+
+    M --> P1 --> P2
+
+    subgraph Children["子进程并发执行 (fork 返回 pid == 0)"]
+        direction LR
+
+        subgraph Sub0["CORE_0 (idx = 0)"]
+            direction TB
+            C0A["AscendCBlockBegin · set_ffts_base_addr"]
+            C0B["调用 hello_world() 并 printf"]
+            C0C["AscendCBlockEnd · exit(0)"]
+            C0A --> C0B --> C0C
+        end
+
+        subgraph Sub1["CORE_1 (idx = 1)"]
+            direction TB
+            C1A["AscendCBlockBegin · set_ffts_base_addr"]
+            C1B["调用 hello_world() 并 printf"]
+            C1C["AscendCBlockEnd · exit(0)"]
+            C1A --> C1B --> C1C
+        end
+
+        CD["... (省略 CORE_2 至 CORE_6)"]
+
+        subgraph Sub7["CORE_7 (idx = 7)"]
+            direction TB
+            C7A["AscendCBlockBegin · set_ffts_base_addr"]
+            C7B["调用 hello_world() 并 printf"]
+            C7C["AscendCBlockEnd · exit(0)"]
+            C7A --> C7B --> C7C
+        end
+    end
+
+    P2 -->|"pid == 0"| C0A
+    P2 -->|"pid == 0"| C1A
+    P2 -.-> CD
+    P2 -->|"pid == 0"| C7A
+
+    P3["父进程 (pid != 0) 跳过子分支 · 记录 PID 到 blks 和 procNameMap"]
+    P4["8 次 fork 完成后 · 按 0 到 7 顺序逐个 waitpid(blks[idx])"]
+    P5["检查 status == 0 · 依次打印 SUCCESS (CORE_0 至 CORE_7)"]
+    P6["发射调用返回 main · 继续 aclrtSynchronizeStream"]
+
+    P2 -->|"pid != 0，继续下一轮"| P3
+    P3 -->|"idx == 8 退出循环"| P4
+    C0C -.->|"回收退出状态"| P4
+    C1C -.->|"回收退出状态"| P4
+    CD -.-> P4
+    C7C -.->|"回收退出状态"| P4
+    P4 --> P5 --> P6
+```
 
 回看第 1.2 节，PID 121–128 对应 8 条成功退出记录，正好与这次发射的 8 个 Block 相符。父进程按数组下标等待，因而 `CORE_0` 到 `CORE_7` 的退出提示按编号排列。各子进程自行调用 `printf`，所以 Hello World 的编号顺序可以与退出提示不同。等父进程收完所有退出状态，发射调用才返回到 `main`。
 
 ### 3.2 调试日志
 
-`kern_fwk.h` 第 139 行在调用 Kernel 前执行 `set_ffts_base_addr`。第 2.3 节的反汇编也显示，`0x2886d` 调用该函数，紧接着的 `0x28872` 就是间接调用。
+运行完 `./build/demo` 后，除了终端日志外，运行目录下还会多出 `cpu-build/cceprint/` 和 `cpu-build/npuchk/` 两个文件夹。它们正对应第 2.1 节看到的两个调试动态库：
 
-第 2.1 节中 `demo` 直接依赖 `libcpudebug_cceprint.so` 和 `libcpudebug_npuchk.so`。运行目录下的 `cpu-build/cceprint/` 保存调试库记录的调用，`cpu-build/npuchk/` 保存相应的检查结果。以文件名中编号为 0 的一组记录为例。
+- `libcpudebug_cceprint.so` 负责把每个子进程执行过的底层调用记录到 `cceprint/`；
+- `libcpudebug_npuchk.so` 负责对这些调用做检查，把结果写进 `npuchk/`。
 
-`cpu-build/cceprint/_Z11hello_worldv_0_0_vec.cce` 第 2 行记录了传入的地址。
+由于本例的 `hello_world()` 只做了普通 `printf`，没有调用任何 Ascend C 计算或搬运接口，日志里记录到的只有调试框架在调 Kernel 前自己执行的那一句 `set_ffts_base_addr`（对应 `kern_fwk.h` 第 139 行，以及第 2.3 节反汇编里紧挨着间接调用 `0x28872` 前面的 `0x2886d`）。
+
+以编号为 0 的这一组日志为例：`cpu-build/cceprint/_Z11hello_worldv_0_0_vec.cce` 第 2 行记录了传入的地址：
 
 ```text
 set_ffts_base_addr((uint64_t)0x70e7627f96a0);
 ```
 
-`cpu-build/npuchk/_Z11hello_worldv_0_0_vec_npuchk.log` 第 2、4 行用十进制记录同一地址，并给出检查结果。
+对应的检查日志 `cpu-build/npuchk/_Z11hello_worldv_0_0_vec_npuchk.log` 第 2、4 行用十进制记下了同一个地址，并给出了检查结论：
 
 ```text
 ### set_ffts_base_addr((uint64_t)124139092285088);
@@ -347,7 +439,7 @@ set_ffts_base_addr((uint64_t)0x70e7627f96a0);
 [set_ffts_base_addr] unsupported
 ```
 
-逐份核对编号 0 至 7 的文件，8 份 `.cce` 文件都记录了这项调用，8 份检查日志的第 4 行都将它标记为 `unsupported`。第 1.2 节的 `run.log` 显示，随后 8 个 Block 都完成了打印。
+核对编号 0 至 7 的全部文件可以看到，8 个子进程的 `.cce` 文件都记录了 `set_ffts_base_addr`，而 8 份检查日志的第 4 行也都把它标为 `unsupported`（检查库不支持检查该调用）。但结合第 1.2 节的 `run.log` 可知，程序并没有因此中止，8 个 Block 照常完成了打印并成功退出——这也说明 **CPU 调试模式跑通只覆盖调试库支持的那部分检查，遇到标为 `unsupported` 的调用时会跳过而不中断执行**。
 
 ## 4. 调试程序中保留的 Device 二进制
 
@@ -368,7 +460,7 @@ readelf -W -S cpu-build/build/CMakeFiles/demo.dir/hello_world.cpp.o cpu-build/bu
   [26] .aicore_binary    PROGBITS        0000000000034180 031180 01f578 00  WA  0   0  8
 ```
 
-`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。链接后偏移从 `0x4c8` 变为 `0x31180`，长度均为 `0x1f578`（128376 字节）。
+`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。链接后偏移从 [NPU构建模式](npu-build-hello-world-analysis.md#) 的 `0x4c8` 变为 `0x31180`，长度均为 `0x1f578`（128376 字节）。
 
 用 GNU dd 按字节跳过 `skip` 指定的偏移，再读取 `count` 指定的长度。目标文件中的切片保存为 `cpu-build-extra/obj.bin`，可执行文件中的切片保存为 `cpu-build-extra/demo.bin`。用 `cmp` 逐字节比较两份切片，紧接着用 `echo $?` 显示上一条命令的退出码。
 
@@ -498,11 +590,8 @@ readelf -W -s -C cpu-build/build/demo
 ### 实验结论
 
 - **本次 CPU 调试用 8 个子进程模拟 8 个逻辑 Block，每个子进程调用一次本机的 `hello_world()`。** 调试框架在每次 `fork()` 前设置当前 Block 的执行上下文。各子进程执行同一段代码，从各自的上下文中取得编号和总数，因此 `(0/8)` 到 `(7/8)` 各打印一次。
-
 - **`demo` 中有两份 `hello_world()`，本次打印走的是 Host 的 x86-64 代码。** `main` 传给 `RunKernelFunctionOnCpu` 的地址 `0x26f80` 指向 88 字节的本机函数，沿这个函数可以追到 `printf`。另一份同名函数占 2180 字节，保存在 `demo` 内嵌的 128376 字节 Device ELF 中。
-
 - **父进程等到所有子进程退出，发射调用才返回。** 子进程各自打印，父进程按创建顺序逐个调用 `waitpid`。本次最先打印的是 Block 1，退出提示却从 `CORE_0` 到 `CORE_7` 依次出现。发射调用返回后，`main` 再调用 `aclrtSynchronizeStream`，返回值为 0。
-
 - **调试库将 `set_ffts_base_addr` 标记为不支持，本次打印仍然完成。** 这项调用发生在子进程调用 Kernel 之前。8 份检查日志均记录了 `unsupported`，对应的 8 个子进程均成功退出。
 
 ### 文件位置
