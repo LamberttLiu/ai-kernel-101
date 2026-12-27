@@ -460,7 +460,7 @@ readelf -W -S cpu-build/build/CMakeFiles/demo.dir/hello_world.cpp.o cpu-build/bu
   [26] .aicore_binary    PROGBITS        0000000000034180 031180 01f578 00  WA  0   0  8
 ```
 
-`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。链接后偏移从 [NPU构建模式](npu-build-hello-world-analysis.md#L380) 的 `0x4c8` 变为 `0x31180`，长度均为 `0x1f578`（128376 字节）。
+`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。链接后偏移从 [NPU构建模式](npu-build-hello-world-analysis.md#L350) 的 `0x4c8` 变为 `0x31180`，长度均为 `0x1f578`（128376 字节）。
 
 用 GNU dd 按字节跳过 `skip` 指定的偏移，再读取 `count` 指定的长度。目标文件中的切片保存为 `cpu-build-extra/obj.bin`，可执行文件中的切片保存为 `cpu-build-extra/demo.bin`。用 `cmp` 逐字节比较两份切片，紧接着用 `echo $?` 显示上一条命令的退出码。
 
