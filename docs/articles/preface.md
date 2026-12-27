@@ -2,10 +2,9 @@
 series: AI Kernel 101：从 Hello World 到 FlashAttention
 article_id: 00-preface
 title: 序言
-writing_status: 初稿完成，配图已完成，待发布审核
-publication_status: 未发布
+writing_status: 已完成
+publication_status: 已发布
 ---
-
 # 序言
 
 **做了一年多昇腾算子开发，我决定从 Hello World 重新开始**。
@@ -17,7 +16,6 @@ publication_status: 未发布
 ![](figures/00-preface-01.png)
 
 *图1 真实环境中的命令执行显示*
-
 
 我发现，自己还没办法把整个过程从头到尾讲清楚。
 

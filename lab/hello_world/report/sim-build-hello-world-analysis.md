@@ -12,12 +12,12 @@ conclusion: 仿真模型记录了含 8 个逻辑 Block 的 AIV 子任务，Block
 
 构建、运行和文件分析均在 WSL2 的 Ubuntu 24.04.4 LTS（x86-64，无昇腾板卡）上完成。使用 CANN 9.1.0、毕昇（clang 15.0.5）、CMake 3.28.3、GNU readelf 2.42 和 CANN 附带的 llvm-objdump（LLVM 15.0.5）。实验工作目录为 `/mnt/e/github/AI-Kernel-101/lab/hello_world/`。下文的 `$HOME` 表示当前用户的主目录，日志中用它代写安装路径的用户目录部分。
 
-本次构建使用以下两个文件。表中列出各自的 Git 对象 ID，便于核对源码版本。
+本次构建使用以下两个文件：
 
-| 文件 | 用途 | Git 对象 ID |
-| --- | --- | --- |
-| [src/hello_world.cpp](../src/hello_world.cpp) | 定义 Kernel 和 Host 程序入口 `main` | `2e5818380cfbd6ad2e05e652004f3eeea71b45a2` |
-| [src/CMakeLists.txt](../src/CMakeLists.txt) | 指定按 ASC 语言编译源码，生成可执行文件 `demo` | `6b580db8d8c3b9bc507578519ea57e0beb96df6b` |
+| 文件                                            | 用途                            |
+| --------------------------------------------- | ----------------------------- |
+| [src/hello_world.cpp](../src/hello_world.cpp) | 定义 Kernel 和 Host 程序入口 `main`  |
+| [src/CMakeLists.txt](../src/CMakeLists.txt)   | 指定按 ASC 语言编译源码，生成可执行文件 `demo` |
 
 **Kernel 定义**（[第 11–14 行](../src/hello_world.cpp#L11-L14)）。每个逻辑 Block 用 `GetBlockIdx()` 取得自己的编号，用 `GetBlockNum()` 取得 Block 总数，并打印这两个值。
 
