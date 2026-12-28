@@ -1,7 +1,7 @@
 ---
 series: AI Kernel 101：从 Hello World 到 FlashAttention
 article_id: 01-hello-world
-title: 一个 Hello World，究竟是怎样运行在昇腾 NPU 上的？？
+title: 一个 Hello World，究竟是怎样运行在昇腾 NPU 上的？
 aliases:
   - 从一句 Hello World 开始，拆解昇腾 NPU 的编译与执行过程
   - 没有昇腾 NPU，能跑通一个 Kernel 程序吗？
