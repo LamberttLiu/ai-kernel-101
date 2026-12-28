@@ -199,7 +199,7 @@ readelf -Wd sim-build/build/demo > sim-build-extra/dynamic.log
 
 `RPATH` 与配置日志中的仿真库目录一致。`NEEDED` 中的 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so` 对应链接命令中的两个 `-l` 选项。
 
-**小结。** `demo` 是由 x86-64 CPU 执行的 Host 程序，直接依赖两份仿真库。外层 ELF 文件头的 `Machine` 字段说明了 Host 的架构，但看不出为 `dav-2201` 编译的代码存放在哪里。接下来对照链接前后的节表，查找这部分内容。
+目前来看，`demo` 是由 x86-64 CPU 执行的 Host 程序，**直接依赖两份仿真库**。外层 ELF 文件头的 `Machine` 字段说明了 Host 的架构，但看不出为 `dav-2201` 编译的代码存放在哪里。接下来对照**链接前后的节表**，查找这部分内容。
 
 ### 2.2 链接前后的二进制
 
@@ -246,9 +246,7 @@ cmp: identical
  7f 45 4c 46
 ```
 
-`cmp: identical` 表明两份文件逐字节一致。开头的 `7f 45 4c 46` 是 ELF 魔数。
-
-**小结。** 目标文件的 `.aicore_binary` 节里已经嵌入了一份 ELF。链接后，这个节在 `demo` 中的位置变了，7152 字节的内容完整保留。两份提取结果相同，下一步只需查看 `obj.bin` 的符号表和节表，就能定位 `hello_world()` 的代码。
+`cmp: identical` 表明两份文件逐字节一致。开头的 `7f 45 4c 46` 是 ELF 魔数。因此，目标文件的 `.aicore_binary` 节里已经**嵌入了一份 ELF**。链接后，这个节在 `demo` 中的位置变了，7152 字节的内容完整保留。两份提取结果相同，下一步只需查看 `obj.bin` 的符号表和节表，就能定位 `hello_world()` 的代码。
 
 ### 2.3 定位 Kernel 的代码节
 
@@ -295,9 +293,7 @@ readelf -WS sim-build-extra/obj.bin > sim-build-extra/inner-sections.log
 [10] .ascend.meta._Z11hello_worldv NOTE            0000000000000000 0011e8 000018 00      0   0  4
 ```
 
-第 1 号节是 Device ELF 的代码节 `.text`。它与 `hello_world()` 的起始地址均为 0，节长 `0x870` 恰好等于函数大小 2160 字节。因此，`hello_world()` 占满了整个 `.text` 节。
-
-**小结。** 从 `demo` 的 `.aicore_binary` 节提取出的 7152 字节是完整的 Device ELF。其中，`hello_world()` 的机器码从内层 ELF 的文件偏移 `0xe8` 开始，共 2160 字节。第 3 节回到外层 `demo`，追踪 Host 如何提交这个 Kernel。第 4 节再把仿真日志中的每条指令与这段机器码逐一比对。
+第 1 号节是 Device ELF 的代码节 `.text`。它与 `hello_world()` 的起始地址均为 0，节长 `0x870` 恰好等于函数大小 2160 字节。因此，`hello_world()` 占满了整个 `.text` 节。因此，从 `demo` 的 `.aicore_binary` 节提取出的 7152 字节是完整的 Device ELF。其中，`hello_world()` 的机器码从内层 ELF 的文件偏移 `0xe8` 开始，共 2160 字节。下文回到外层 `demo`，追踪 Host 如何提交这个 Kernel。
 
 ## 3. Host 如何提交 Kernel
 
