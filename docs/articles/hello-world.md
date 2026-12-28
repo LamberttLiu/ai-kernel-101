@@ -241,6 +241,10 @@ process_exit=1
 
 父进程要等这些子进程退出，启动调用才返回。这也解释了为什么在[本次 CPU 运行日志](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#12-运行日志)里，八行 Hello World 全都出现在 Host 提示启动调用返回之前。这个顺序不能用来推断真机上的异步执行过程。
 
+![父进程通过 fork() 创建 8 个子进程，图中展开 Block 0、3、7，并用红色标出父进程等待子进程退出的 waitpid()](../assets/figures/gen/01-fig5-cpu-block-processes.png)
+
+*图 5　CPU 调试时，8 个子进程各负责一个 Block，调用同一个 x86-64 本机函数 `hello_world()`。父进程逐个回收子进程后，启动调用才返回。*
+
 那 `main()` 里的 Device 选择、流同步为什么也能成功？这份 CPU 程序还链接了 `libcpudebug_acl_stub.so`。调试环境用桩函数（stub）替代部分 ACL 操作，让 Host 代码在没有物理 NPU 时也能往下走。因此，即便日志里出现了 `aclrtSetDevice: ret=0`，也不能据此认定程序访问了真机。
 
 现在可以确认，打印用到了 Host 上的函数。而且[八份调试检查日志](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#32-调试日志)都报告 `set_ffts_base_addr` 不受支持。可见，即使打印完全符合预期，也要留意调试环境覆盖了哪些操作。
@@ -268,6 +272,10 @@ process_exit=1
 这次运行中，[启动日志](../../lab/hello_world/report/sim-build-hello-world-analysis.md#12-模型启动与-kernel-输出)里出现了 `Model Init Success!`。[模型的任务记录](../../lab/hello_world/report/sim-build-hello-world-analysis.md#41-从任务记录找到指令日志)里还有一项向量任务，`block_dim = 8`，正好对应启动语句里的 `8`。
 
 模型执行的是哪份代码？[仿真日志中记录的指令](../../lab/hello_world/report/sim-build-hello-world-analysis.md#43-逐条比对机器码)与 SIM 版 `demo` 内嵌的 Device ELF 中对应位置的机器码逐条吻合。再从本地 SIM 和云端 NPU 的构建产物中分别取出 Device ELF，[逐字节比较](../../lab/hello_world/README.md#内嵌的-device-elf)后发现，尽管两台机器的 Host 架构不同，**这两份 7152 字节的 Device 程序完全相同**。
+
+![SIM 版 demo 加载两份仿真库，初始化时注册 Device ELF，随后由 main() 发射 Kernel。仿真模型在一项 AIV 任务中执行 8 个逻辑 Block](../assets/figures/gen/01-fig6-sim-runtime.png)
+
+*图 6　SIM 模式下，Host 上的仿真模型执行一项包含 8 个逻辑 Block 的向量任务。图中的等号只表示两份内嵌的 Device ELF 逐字节相同。*
 
 这就回答了开头的问题。CPU 调试直接执行本机函数。SIM 和 NPU 在本例中使用同一份 Device 程序，前者由软件模型模拟执行，后者由物理 NPU 执行。
 
@@ -311,9 +319,9 @@ $$
 
 假设每个 Block 最多处理连续的 128 个元素。前七个处理完 $7 \times 128 = 896$ 个，第 7 号就要从下标 896 开始，到 999 结束，只剩 104 个元素。如果仍然照搬前面的长度，就会多处理 24 个。发射语句里的 `8` 没有替我们解决这个问题。
 
-![1000 个元素分给 8 个逻辑 Block。Block 7 将下标 896 到 999 的 104 对输入逐项相加并写回结果，红线右侧的 24 个位置越界](../assets/figures/gen/01-fig5-vector-add-tail.png)
+![1000 个元素分给 8 个逻辑 Block。Block 7 将下标 896 到 999 的 104 对输入逐项相加并写回结果，红线右侧的 24 个位置越界](../assets/figures/gen/01-fig7-vector-add-tail.png)
 
-*图 5　上方标出 8 个逻辑 Block 各自负责的下标范围。下方沿同一列往下看，Block 7 搬入 `x` 和 `y` 中下标相同的两个元素，相加后把结果写回 `z` 的同一位置。红线左侧有 104 对有效输入，右侧的 24 个位置已越界，不能读写。图中只示意数据切分与搬运，未执行向量加实验。*
+*图 7　上方标出 8 个逻辑 Block 各自负责的下标范围。下方沿同一列往下看，Block 7 搬入 `x` 和 `y` 中下标相同的两个元素，相加后把结果写回 `z` 的同一位置。红线左侧有 104 对有效输入，右侧的 24 个位置已越界，不能读写。图中只示意数据切分与搬运，未执行向量加实验。*
 
 即使分好了工，这 104 对输入又在哪里？假设数据最初在 Host 内存里，结果最后也要交给 Host 检查。Host 需要准备 Device 缓冲区，安排输入传输；轮到第 7 号 Block 时，它要怎样把自己负责的那段数据送到计算单元，又怎样写回结果？等到 Host 要逐项核对答案时，还得确认结果已经拷回。
 
