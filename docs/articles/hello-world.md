@@ -346,12 +346,30 @@ $$
 - 注册分支的实际触发时刻、Device 最终装载地址以及 CPU 桩库对内嵌 Device ELF 的具体处理过程均未动态跟踪；
 - 云端未采集真机指令轨迹，也未进行 Kernel 单独计时。
 - 无卡 `npu` 模式失败测试中，单凭返回码 `500000` 也不能把原因唯一归结为缺少物理硬件。
-## 复现与扩展阅读
 
-动手复核可从 [Hello World 源码](../../lab/hello_world/src/hello_world.cpp)和 [CPU](../../lab/hello_world/cpu-build.sh)、[SIM](../../lab/hello_world/sim-build.sh)、[NPU](../../lab/hello_world/npu-build.sh) 三份构建脚本开始。
+# 参考资料与延伸阅读
 
-- [NPU 实验报告](../../lab/hello_world/report/npu-build-hello-world-analysis.md)第 3 至 7 节保留了从节表提取 Device ELF、追踪指针和比对字节的过程。
-- [CPU 实验报告](../../lab/hello_world/report/cpu-build-hello-world-analysis.md)记录了本机函数调用和进程分工。
-- [SIM 实验报告](../../lab/hello_world/report/sim-build-hello-world-analysis.md)给出了仿真指令比对过程。
+## 样例源码与实验记录
 
-想先弄清节表、重定位和进程装载，可以从[编译、链接与装载](../../lab/compile_link_load/README.md)里的小型 C 程序开始。
+- **样例来源**　[CANN Samples 的 Hello World 示例](https://gitcode.com/cann/cann-samples/blob/3a85e824537feaef646bd89eb4d0e799cc2886b5/Samples/0_Introduction/01_simd_cpp_api/00_quickstart/hello_world/hello_world.asc)演示了核函数启动与打印。本文使用的 [`hello_world.cpp`](../../lab/hello_world/src/hello_world.cpp) 还检查了 ACL 接口的返回值，并在启动调用返回后打印提示。
+- **复现实验**　[三种运行模式对照](../../lab/hello_world/README.md)汇总了构建环境和运行结果。三种模式共用一份 [CMake 配置](../../lab/hello_world/src/CMakeLists.txt)，分别用 [CPU](../../lab/hello_world/cpu-build.sh)、[SIM](../../lab/hello_world/sim-build.sh) 和 [NPU](../../lab/hello_world/npu-build.sh) 脚本构建运行。
+- **真机与无卡对照**　[NPU 构建与产物分析](../../lab/hello_world/report/npu-build-hello-world-analysis.md)记录了 Device ELF 的提取、重定位、注册和真机输出。[WSL2 无卡运行记录](../../lab/hello_world/report/wsl-build-failed-analysis.md)展示了同样选择 `npu` 模式时，程序在 `aclInit` 处退出的过程。
+- **CPU 调试**　[CPU 调试与 Block 执行过程](../../lab/hello_world/report/cpu-build-hello-world-analysis.md)从函数指针追到本机函数，再对照调试库源码解释父子进程的分工。
+- **SIM 仿真**　[SIM 构建与指令比对](../../lab/hello_world/report/sim-build-hello-world-analysis.md)将仿真日志中的指令与 Device ELF 中的机器码逐条比对。[Host 反汇编附录](../../lab/hello_world/report/appendix-sim-host-disasm.md)保留了从启动语句追到任务提交接口的过程。
+
+## 昇腾官方文档与技术文章
+
+- **Host 与 Device**　[异构系统](https://asc.gitcode.com/guide/programming_guide/programming_model/heterogeneous_system.html)介绍两侧的内存空间和任务下发。图 1 的耦合架构和 PCIe 连接分别参考 [CANN 8.0.RC3《基本架构》](https://www.hiascend.com/doc_center/source/zh/canncommercial/80RC3/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0008.html)和[《昇腾产品形态说明》](https://www.hiascend.com/doc_center/source/zh/mindcluster/60rc1/description/productform/昇腾产品形态说明.pdf)。
+- **核函数与启动参数**　[Ascend C SIMD 内置关键字](https://asc.gitcode.com/guide/programming_guide/language_extension/simd_builtin_keywords.html)解释了 `__global__`、`__vector__` 和 `<<< >>>` 中的启动配置。
+- **编译与链接**　[CANN 9.1.0 毕昇编译器概述](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/910/compiler/BishengCompiler/atlas_bisheng_10_0001.html)和 [AI Core 编译基本用法](https://asc.gitcode.com/guide/programming_guide/compilation_and_execution/operator_compilation/ai_core_operator_compilation.html)介绍了 Host 与 Device 混合源码的编译流程。
+- **流同步**　[CANN 9.0.0《Stream 概念》](https://www.hiascend.com/doc_center/source/zh/canncommercial/900/programug/acldevg/runtime_doc_dev_0011.html)介绍同一条流中任务的执行顺序。[CANN 9.1.0《显式同步》](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/910/others/acldevg/runtime_doc_dev_0014.html)说明了 Host 调用 `aclrtSynchronizeStream` 时等待哪些任务。
+- **调试与仿真**　[《一文掌握 Ascend C 孪生调试》](https://www.hiascend.com/zh/developer/techArticles/20231215-2)介绍 CPU 调试、仿真调试和上板调试的分工。[CPU 域孪生调试](https://asc.gitcode.com/guide/programming_guide/debug_and_tuning/functional_debug/cpu_twin_debug.html)进一步说明了本机编译和部分 ACL 接口的桩实现。
+
+Ascend C 在线开发文档会随版本更新。本文的编译参数、二进制布局和运行结果以本次 CANN 9.1.0 实验记录为准。
+
+## ELF、动态链接与 CUDA 对照
+
+- **从源码到进程**　本系列的[《编译、链接与装载》](../../lab/compile_link_load/README.md)用小型 C 程序演示如何查找符号、追踪重定位和核对共享库的装载过程。
+- **ELF 字段**　对照 [GNU `readelf` 手册](https://sourceware.org/binutils/docs/binutils/readelf.html)和 ELF gABI 中的[文件头](https://gabi.xinuos.com/elf/02-eheader.html)、[节表](https://gabi.xinuos.com/elf/03-sheader.html)、[符号表](https://gabi.xinuos.com/elf/05-symtab.html)、[重定位](https://gabi.xinuos.com/elf/06-reloc.html)与[程序装载](https://gabi.xinuos.com/elf/08-pheader.html)，可以复核第二节中的文件偏移、符号大小和虚拟地址。`DF_1_PIE` 的定义见 [glibc 的 `elf.h`](https://github.com/bminor/glibc/blob/master/elf/elf.h)。
+- **共享库查找**　[Linux 动态链接器手册 `ld.so(8)`](https://man7.org/linux/man-pages/man8/ld.so.8.html)介绍了共享库的搜索顺序，可对照第四节中仿真库的 `NEEDED` 和 `RPATH` 条目。
+- **CUDA Fatbinary**　NVIDIA 的 [The CUDA Compilation Trajectory](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html#the-cuda-compilation-trajectory)介绍了 NVCC 如何把 Device 代码嵌入 Host 目标文件，供第二节对照阅读。
