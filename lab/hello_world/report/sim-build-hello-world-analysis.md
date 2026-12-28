@@ -1,16 +1,18 @@
 ---
 experiment_time: 2026-12-21
-last_edit_time: 2026-12-24
+last_edit_time: 2026-12-28
 description: 在 WSL2 上构建并运行 SIM 模式的 Ascend C Hello World，提取 Device ELF，按仿真指令地址逐条核对机器码。
 conclusion: 仿真模型记录了含 8 个逻辑 Block 的 AIV 子任务，Block 0 至 7 各打印一次。按首条 PC 对应代码节起点换算，8 份日志中的 2296 条记录均与内嵌 Device ELF 中的机器码相符，共覆盖 287 个不同位置。
 ---
 # Ascend C Hello World 的 SIM 构建与指令比对
 
-程序打印 Hello World 的同时，仿真模型还会记录每条指令的地址和机器码。本次从构建产物中提取 `hello_world()` 的代码，用这些记录检查模型执行的指令与编译器生成的指令如何对应。
+本次实验检查 SIM 模式下仿真模型记录的指令与编译器生成的机器码是否一致。先从 Host 可执行文件中提取 Device ELF，定位 `hello_world()` 的代码节，再根据仿真日志中每条指令的地址读取对应的 4 字节，与日志中的机器码逐条比较。
 
 ## 0. 实验环境与源码
 
-构建、运行和文件分析均在 WSL2 的 Ubuntu 24.04.4 LTS（x86-64，无昇腾板卡）上完成。使用 CANN 9.1.0、毕昇（clang 15.0.5）、CMake 3.28.3、GNU readelf 2.42 和 CANN 附带的 llvm-objdump（LLVM 15.0.5）。实验工作目录为 `/mnt/e/github/AI-Kernel-101/lab/hello_world/`。下文的 `$HOME` 表示当前用户的主目录，日志中用它代写安装路径的用户目录部分。
+本次在无昇腾板卡的 WSL2 环境（Ubuntu 24.04.4 LTS，x86-64）中构建并运行 `demo`。构建使用 CANN 9.1.0、毕昇（clang 15.0.5）和 CMake 3.28.3，编译目标为 `dav-2201`。分析构建产物时使用 GNU readelf 2.42 和 CANN 附带的 llvm-objdump（LLVM 15.0.5）。
+
+下文从仓库根目录进入 `lab/hello_world/` 执行构建脚本。日志摘录中的 `$HOME` 和 `$REPO` 分别代指用户主目录和仓库根目录。文件偏移和指令地址取自本次构建与运行，复核其他版本时需根据对应的节表和指令日志重新确定。
 
 本次构建使用以下两个文件：
 
@@ -47,7 +49,7 @@ if (!CheckAcl(aclrtSynchronizeStream(stream), "aclrtSynchronizeStream")) {
 在实验目录执行 [sim-build.sh](../sim-build.sh)。脚本加载 CANN 的环境配置文件 `$HOME/Ascend/cann/set_env.sh`，选择 SIM 模式和 `dav-2201` 目标架构，依次完成配置、构建和运行。
 
 ```bash
-cd /mnt/e/github/AI-Kernel-101/lab/hello_world
+cd lab/hello_world
 bash sim-build.sh
 ```
 
@@ -89,7 +91,7 @@ $HOME/Ascend/cann-9.1.0/bin/bisheng
     -MD -MT CMakeFiles/demo.dir/hello_world.cpp.o
     -MF CMakeFiles/demo.dir/hello_world.cpp.o.d
     -o CMakeFiles/demo.dir/hello_world.cpp.o -c --asc-aicore-lang
-    /mnt/e/github/AI-Kernel-101/lab/hello_world/src/hello_world.cpp
+    $REPO/lab/hello_world/src/hello_world.cpp
 ```
 
 **链接。** `build.log` 第 18 行将目标文件链接成 `demo`。配置日志中的仿真库目录出现在 `-rpath` 和 `-L` 两个选项中。
@@ -154,12 +156,16 @@ $HOME/Ascend/cann-9.1.0/bin/bisheng
 
 ## 2. 从 Host 程序提取 Device ELF
 
-以下用第 1 节留下的构建产物和仿真日志做分析。在实验目录中进入 `results/`，新建 `sim-build-extra/` 保存分析结果。后续命令都在 `lab/hello_world/results/` 中执行。
+`demo` 包含供 x86-64 主机执行的 Host 代码和面向 `dav-2201` 编译的 Device 代码。外层 ELF 的文件头和动态段给出 Host 架构与共享库依赖，节表给出内嵌 Device ELF 的位置。
+
+在实验目录中进入 `results/`，新建 `sim-build-extra/` 保存分析结果。
 
 ```bash
 cd results
 mkdir -p sim-build-extra
 ```
+
+后续复核命令统一以 `lab/hello_world/results/` 为工作目录。原始 `headers.log` 和 `sections.log` 保留了相对于仓库根目录的输入路径。例如，日志中的 `lab/hello_world/results/sim-build/build/demo` 对应下文的 `sim-build/build/demo`。
 
 ### 2.1 仿真库与动态依赖
 
@@ -195,18 +201,18 @@ readelf -Wd sim-build/build/demo > sim-build-extra/dynamic.log
 0x0000000000000001 (NEEDED)             Shared library: [libruntime.so]
 ```
 
-`RPATH` 与配置日志中的仿真库目录一致。`NEEDED` 中的 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so` 对应链接命令中的两个 `-l` 选项。
+`RPATH` 与配置日志中的仿真库目录一致。两条 `NEEDED` 记录确认，x86-64 可执行文件 `demo` 直接依赖链接命令指定的 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so`。
 
 ### 2.2 链接前后的二进制
 
-编译命令指定了 `--npu-arch=dav-2201`，两个文件头却都只标出 x86-64。为定位 Device 代码，用 `readelf -WS` 读取两个文件的节表，保存到 `sim-build-extra/sections.log`。
+用 `readelf -WS` 读取 `hello_world.cpp.o` 和 `demo` 的节表，保存到 `sim-build-extra/sections.log`。
 
 ```bash
 readelf -WS sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o \
   sim-build/build/demo > sim-build-extra/sections.log
 ```
 
-沿用编译选项 `--asc-aicore-lang` 中的 `aicore`，在两份节表中都能找到 `.aicore_binary`。下面摘录 `sections.log` 第 6 行的表头、第 10 行的目标文件条目和第 67 行的可执行文件条目。
+两份节表中都有 `.aicore_binary` 节。以下摘录 `sections.log` 第 6 行的表头、第 10 行的目标文件条目和第 67 行的可执行文件条目。
 
 ```text
 [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
@@ -226,12 +232,12 @@ dd if=sim-build/build/demo of=sim-build-extra/demo.bin \
   iflag=skip_bytes,count_bytes skip=$((0x3a888)) count=$((0x1bf0)) status=none
 ```
 
-用 `wc -c` 核对长度，`cmp` 逐字节比较两份文件，最后用 `od` 读取 `obj.bin` 的前 4 字节。只有 `cmp` 返回 0 时才会打印 `cmp: identical`。
+用 `wc -c` 核对长度，`cmp` 逐字节比较两份文件，最后用 `hexdump -C` 读取 `obj.bin` 的前 4 字节。只有 `cmp` 返回 0 时才会打印 `cmp: identical`。
 
 ```bash
 wc -c sim-build-extra/obj.bin sim-build-extra/demo.bin
 cmp sim-build-extra/obj.bin sim-build-extra/demo.bin && echo 'cmp: identical'
-od -An -tx1 -N4 sim-build-extra/obj.bin
+hexdump -C -n 4 sim-build-extra/obj.bin
 ```
 
 ```text
@@ -239,10 +245,11 @@ od -An -tx1 -N4 sim-build-extra/obj.bin
  7152 sim-build-extra/demo.bin
 14304 total
 cmp: identical
- 7f 45 4c 46
+00000000  7f 45 4c 46                                       |.ELF|
+00000004
 ```
 
-两份文件均为 7152 字节，内容逐字节一致。开头的 `7f 45 4c 46` 是 ELF 魔数，说明这个节中嵌入了一份 ELF 文件。后续分析使用 `obj.bin`。
+`cmp: identical` 表明链接前后 `.aicore_binary` 节的 7152 字节内容逐字节一致。开头的 `7f 45 4c 46` 是 ELF 魔数。以下用 `obj.bin` 检查这份内嵌 ELF 的文件头、符号表和节表。
 
 ### 2.3 定位 Kernel 的代码节
 
@@ -289,111 +296,93 @@ readelf -WS sim-build-extra/obj.bin > sim-build-extra/inner-sections.log
 [10] .ascend.meta._Z11hello_worldv NOTE            0000000000000000 0011e8 000018 00      0   0  4
 ```
 
-第 1 号节是 Device ELF 的代码节 `.text`。它与 `hello_world()` 的起始地址均为 0，节长 `0x870` 恰好等于函数大小 2160 字节。`Off` 列给出代码在 `obj.bin` 中的起始文件偏移 `0xe8`。第 4 节比对指令时就从这里开始读取。
+第 1 号节 `.text` 与 `hello_world()` 的起始地址均为 0，节长 `0x870` 等于函数大小 2160 字节。因此，`hello_world()` 占满整个 `.text` 节，机器码从 Device ELF 的文件偏移 `0xe8` 开始。
 
 ## 3. Host 如何提交 Kernel
 
+在 Host 端，`main` 通过以下语句发射 Kernel。
+
+```cpp
+hello_world<<<8, 0, stream>>>();
+```
+
+本节主线用 C++ 伪代码概括 Host 侧如何注册 Device 二进制、查找 `hello_world()` 的函数句柄，以及把发射参数 `8` 传到任务提交接口。对应的符号表、反汇编、重定位记录与字节核对另见[Host 反汇编与符号取证附录](appendix-sim-host-disasm.md)。
+
 ### 3.1 从发射语句找到调用目标
 
-第 2 节定位了 Device 指令。回到源码中的 `hello_world<<<8, 0, stream>>>()`，在 Host 目标文件中追踪这次发射。用 CANN 附带的 `llvm-objdump` 反汇编 `hello_world.cpp.o`，把结果写入 `sim-build-extra/object-disasm.log`。`-r` 保留重定位（relocation）记录，便于识别链接前取址和调用指令引用的符号。
+Host 符号表中也有一个 `hello_world`，但它只有 54 字节，与第 2.3 节 2160 字节的 Device 侧 `hello_world()` 不是同一段代码。虽然两张符号表中它们的 `Ndx` 都是 1，但这个编号只在各自的 ELF 内有效。
 
-```bash
-"$HOME/Ascend/cann-9.1.0/bin/llvm-objdump" -drC --no-show-raw-insn \
-  sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o \
-  > sim-build-extra/object-disasm.log
+| 所查文件 | 第 1 号节 | 对应代码 |
+| --- | --- | --- |
+| 外层 `hello_world.cpp.o` | Host 的 `.text` | 从节内偏移 `0x320` 开始的 54 字节，供 x86-64 使用 |
+| 内层 `obj.bin` | Device 的 `.text` | 从节内偏移 `0` 开始的 2160 字节，供仿真模型执行 |
+
+`main` 并没有直接调用 Host 侧的 `hello_world`。在创建 Stream（`aclrtCreateStream`）和同步 Stream（`aclrtSynchronizeStream`）之间，它把 Host 函数地址 `&hello_world` 和 Block 数 `8` 传给编译器生成的发射封装函数 `__cce_rtKernelEagerLaunch`。
+
+```cpp
+// main 中位于 aclrtCreateStream 和 aclrtSynchronizeStream 之间
+__cce_rtKernelEagerLaunch(&hello_world, 8 /* 省略其余参数 */);
 ```
 
-> [!NOTE]
-> `llvm-objdump` 是 LLVM 工具链自带的二进制文件分析与反汇编工具（定位和参数与 GNU `objdump` 基本兼容），这里用它查看未链接的 Host 目标文件 `hello_world.cpp.o` 中的指令与符号引用。
->
-> 本条命令参数（`-drC` 为 `-d`、`-r`、`-C` 的组合）：
->
-> - `-d`（`--disassemble`）：仅反汇编包含机器指令的可执行节（如 `.text`）。
-> - `-r`（`--reloc`）：在反汇编指令旁打印重定位条目，用于识别未链接目标文件中 `leaq`、`callq` 实际指向的符号。
-> - `-C`（`--demangle`）：将 C++ 修饰符号名还原为可读的函数签名。
-> - `--no-show-raw-insn`：省略指令旁的原始十六进制机器码字节，只保留偏移地址和汇编助记符。
+符号表与 `main` 反汇编取证见[发射语句的符号表与反汇编](appendix-sim-host-disasm.md#发射语句的符号表与反汇编)。
 
-`object-disasm.log` 第 255 行是 `main` 的入口。第 304–311 行包含对 `hello_world` 的引用、Block 数和紧接着的调用。
+### 3.2 对照链接后的调用地址
 
-```text
-             3f5:   leaq   (%rip), %rdi # 0x3fc
-00000000000003f8:   R_X86_64_PC32    hello_world-0x4
-             3fc:   leaq   -17(%rbp), %rdx
-             400:   movl   $8, %esi
-             405:   movl   $1, %ecx
-             40a:   xorl   %r9d, %r9d
-             40d:   callq  0x412
-000000000000040e:   R_X86_64_PLT32   __cce_rtKernelEagerLaunch-0x4
+在链接后的可执行文件 `demo` 中，`main`（`0x1fb30`）仍装载 Host 函数 `hello_world`（`0x1faf0`）和常数 `8`，并调用 `0x1f9a0`。链接前后，`main` 与 `__cce_rtKernelEagerLaunch` 的地址差保持 `0x190` 字节不变，确认该调用目标与目标文件中的重定位记录一致。
+
+链接后 `demo` 的反汇编与重定位位移核对见[链接后调用地址与重定位核对](appendix-sim-host-disasm.md#链接后调用地址与重定位核对)。
+
+### 3.3 从 Block 数追到提交接口
+
+只保留与查找和提交相关的参数与控制流，发射封装函数 `__cce_rtKernelEagerLaunch` 的逻辑可以读成下面的伪代码。
+
+```cpp
+void __cce_rtKernelEagerLaunch(void* hostFunc, uint32_t blockDim,
+                               /* 省略其余参数 */, const char* kernelName) {
+    uint32_t savedBlockDim = blockDim; // 保留传入的 Block 数 8
+    void* funcHandle;
+    // binHandle 来自 .bss（见第 3.4 节），kernelName 为栈上传入的 "_Z11hello_worldv"
+    int ret = AscendGetFuncFromBinary(binHandle, kernelName, &funcHandle);
+    if (ret == 0) {
+        AscendLaunchKernelWithHostArgs(funcHandle, savedBlockDim /* 省略其余参数 */);
+    }
+}
 ```
 
-因为 `hello_world.cpp.o` 还没经过链接，指令里的 `(%rip)` 和 `callq 0x412` 都是编译器先留空的占位地址（刚好指向下一行）；真正指向谁，要看紧挨在指令下面那行缩进的 `R_X86_64_...` 重定位记录（左列是节内偏移）：
+封装函数先用 `binHandle` 和修饰后的 Kernel 名 `"_Z11hello_worldv"`（与第 2.3 节元数据节名 `.ascend.meta._Z11hello_worldv` 的后缀一致）调用 `AscendGetFuncFromBinary`，查出 Kernel 函数句柄；只有返回值为 `0` 时，才把查到的 `funcHandle` 和保留下来的 Block 数 `8` 交给 `AscendLaunchKernelWithHostArgs` 提交任务，非零时跳过提交。
 
-- **`0x3f5`（配合 `0x3f8` 重定位记录）**：把 `hello_world` 的地址放进第 1 个参数寄存器 `%rdi`。
-- **`0x400`**：把 Block 数 `8` 放进第 2 个参数寄存器 `%esi`。
-- **`0x40d`（配合 `0x40e` 重定位记录）**：等链接填入目标偏移后，调用编译器生成的运行时封装函数 `__cce_rtKernelEagerLaunch`。
+| 调用位置 | 调用目标 | 第一个参数 | 第二个参数 |
+| --- | --- | --- | --- |
+| `main` 的 `0x40d` | `__cce_rtKernelEagerLaunch` | Host 函数 `hello_world` 的地址 | `8` |
+| 封装函数的 `0x277` | `AscendLaunchKernelWithHostArgs` | 运行时查到的 Kernel 函数句柄 | `8` |
 
-顺着调用目标，在同一份反汇编的第 129 行就能找到 `__cce_rtKernelEagerLaunch` 的入口。下面摘出它的入口和内部最关键的两次调用（第 149–150、178–179 行）：
+封装函数反汇编与栈槽核对见[封装函数反汇编与栈槽核对](appendix-sim-host-disasm.md#封装函数反汇编与栈槽核对)，Kernel 名称的栈传递与 `hexdump -C` 字节核对见[符号名栈传递与字节核对](appendix-sim-host-disasm.md#符号名栈传递与字节核对)。
 
-```text
-00000000000001d0 <__cce_rtKernelEagerLaunch>:
-             216:   callq  0x21b
-0000000000000217:   R_X86_64_PLT32   AscendGetFuncFromBinary-0x4
-             277:   callq  0x27c
-0000000000000278:   R_X86_64_PLT32   AscendLaunchKernelWithHostArgs-0x4
+### 3.4 二进制的注册路径
+
+`binHandle` 标识整份 Device 二进制，查找得到的 `funcHandle` 则标识其中一个 Kernel。在 Host 目标文件 `hello_world.cpp.o` 中，`binHandle` 位于 `.bss` 起点。链接成 `demo` 后，它位于 `.bss + 0x8`。
+
+从 `.init_array` 可以定位到进入 `main` 前执行的模块构造函数 `cceModuleCtor`。首次注册时，注册代码将 `binHandle` 的地址传给装载接口 `aclrtBinaryLoadFromData`，用于接收第 3.3 节发射时读取的句柄。
+
+```cpp
+static void* binHandle; // 目标文件中位于 .bss + 0，链接后的 demo 中位于 .bss + 0x8
+
+// 程序进入 main 前由 .init_array 调用
+void cceModuleCtor() {
+    __cce_rtLinkedDevBinaryEagerRegister(/* 省略其余参数 */);
+}
+
+void __cce_rtLinkedDevBinaryEagerRegister(/* 省略其余参数 */) {
+    // 首次注册时传入 &binHandle，由装载接口写入句柄
+    BishengDevBinaryEagerRegister(/* 省略其余参数 */, &binHandle);
+}
+
+void BishengDevBinaryEagerRegister(/* 省略其余参数 */, void** outHandle) {
+    aclrtBinaryLoadFromData(/* 省略其余参数 */, outHandle);
+}
 ```
 
-`__cce_rtKernelEagerLaunch` 相当于一个“中转站”，收到 `main` 的发射请求后分两步完成提交：
-
-1. **先查函数（`0x216`）**：调用 `AscendGetFuncFromBinary`，从已装载的 Device 二进制里查出对应的 Kernel 函数句柄。
-2. **再提交执行（`0x277`）**：调用 `AscendLaunchKernelWithHostArgs`，把查到的 Kernel 句柄、Block 数 `8` 等参数交给底层运行时去执行。
-
-### 3.2 二进制的注册路径
-
-3.1 节看到 `AscendGetFuncFromBinary` 会从“二进制”里查找 Kernel 函数——那这份 Device 二进制是什么时候、由谁装进去的？用 `readelf -WsC` 查看 Host 目标文件的符号表并存到 `sim-build-extra/symbols.log`，重点盯住名字里带 `Binary` 的函数和 `main` 引用的 `hello_world`。
-
-```bash
-readelf -WsC sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o \
-  > sim-build-extra/symbols.log
-```
-
-以下摘自 `symbols.log` 第 3、43、45、48、54、61 行。`Ndx` 列中的 `UND` 表示这个目标文件只引用了该符号，具体实现由外部库提供。
-
-```text
-Num:    Value          Size Type    Bind   Vis      Ndx Name
- 39: 0000000000000000   114 FUNC    LOCAL  DEFAULT    1 BishengDevBinaryEagerRegister
- 41: 0000000000000140   140 FUNC    LOCAL  HIDDEN     1 __cce_rtLinkedDevBinaryEagerRegister
- 44: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND aclrtBinaryLoadFromData
- 50: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND AscendGetFuncFromBinary
- 57: 0000000000000320    54 FUNC    GLOBAL DEFAULT    1 hello_world
-```
-
-这里能看出两件事：
-
-- Host 侧的 `hello_world` 只有 54 字节（只是个桩），和第 2.3 节 Device ELF 里 2160 字节的真 `hello_world()` 不是同一份代码；
-- 符号表里出现了两个带 `Register` 的内部注册函数，以及外部装载接口 `aclrtBinaryLoadFromData`。
-
-接着回到 `object-disasm.log`，从 `aclrtBinaryLoadFromData` 往回追“谁调了它”。下面三组分别摘自第 6、30–31 行，第 86、103–104 行和第 474、476–477 行，每组保留函数入口、调用或跳转指令及对应的重定位记录。
-
-```text
-0000000000000000 <BishengDevBinaryEagerRegister>:
-              67:   callq  0x6c
-0000000000000068:   R_X86_64_PLT32   aclrtBinaryLoadFromData-0x4
-
-0000000000000140 <__cce_rtLinkedDevBinaryEagerRegister>:
-             17c:   callq  0x181
-000000000000017d:   R_X86_64_PLT32   BishengDevBinaryEagerRegister-0x4
-
-0000000000000610 <cceModuleCtor>:
-             617:   jmp    0x61c
-0000000000000618:   R_X86_64_PLT32   __cce_rtLinkedDevBinaryEagerRegister-0x4
-```
-
-从最后一组往上顺着调用方向看，就是一条自动完成的二进制注册链：
-
-- 程序启动时，模块构造函数 `cceModuleCtor` 先跳转到 `__cce_rtLinkedDevBinaryEagerRegister`；
-- 后者调用 `BishengDevBinaryEagerRegister`，再由它调用 `aclrtBinaryLoadFromData` 把内嵌的 Device 二进制装载进运行时。
-
-合起来看：启动阶段先走这里的注册路径“把二进制装好”，等执行到 `main` 里的发射语句时，3.1 节的发射路径才得以从中查出 `hello_world` 并提交执行。
+注册链反汇编、`.bss` 符号与 `.init_array` 初始化入口核对见[二进制注册链与初始化入口核对](appendix-sim-host-disasm.md#二进制注册链与初始化入口核对)。第 4 节用仿真模型生成的任务记录和指令日志核对本次运行。
 
 ## 4. 仿真任务与指令比对
 
@@ -536,14 +525,48 @@ distinct offsets 287 of 540
 
 每份日志有 287 条记录，共 `8 × 287 = 2296` 条，全部匹配。`.text` 共含 `0x870 / 4 = 540` 个四字节位置。不同日志中相同的偏移只计一次，合计覆盖其中 287 个位置。
 
+### 4.4 SIM 运行机制与比对总览
+
+下图串联本次 SIM 实验的全链路。
+
+- 链接阶段把仿真库写进 `demo` 的动态依赖；
+- 运行时 Host 先装载内嵌 Device ELF 再通过仿真库调度 8 个向量核，最后把仿真器吐出的 `*.instr_log.dump` 与静态提取的 `obj.bin` 机器码逐条对上。
+
+```mermaid
+flowchart TD
+    subgraph Build["1. 构建与静态提取（第 1–2 章）"]
+        O["hello_world.cpp.o · 含 .aicore_binary（7152 字节）"] -->|"链接生成"| D["demo · x86-64 可执行文件"]
+        SIMLIB["仿真库 · libruntime_camodel.so 与 libnpu_drv_camodel.so"] -->|"写入 NEEDED / RPATH"| D
+        O -.->|"dd 提取（第 2.2 节）"| BIN["obj.bin · .text 偏移 0xe8，长 0x870（540 个位置）"]
+    end
+
+    subgraph Host["2. Host 注册与发射（第 3 章）"]
+        D -->|"main 前由 .init_array 触发 cceModuleCtor"| REG["aclrtBinaryLoadFromData · 装载并写入 binHandle（.bss）"]
+        D -->|"main 发射 hello_world（8 个 Block）"| LAUNCH["__cce_rtKernelEagerLaunch（&hello_world, 8）"]
+        REG -->|"binHandle"| LOOKUP["AscendGetFuncFromBinary · 按 _Z11hello_worldv 查 funcHandle"]
+        LAUNCH --> LOOKUP
+        LOOKUP -->|"ret == 0"| SUBMIT["AscendLaunchKernelWithHostArgs（funcHandle, 8）"]
+    end
+
+    subgraph Sim["3. 仿真执行与机器码核对（第 4 章）"]
+        SUBMIT -->|"camodel 调度 8 个 AIV Block"| CORES["72 个仿真子核中 8 个干活 · core0–core3 的 veccore0 / veccore1"]
+        CORES -->|"各自记录指令流水"| DUMP["8 份非空 *.instr_log.dump · 各 287 条 PC + Binary（共 2296 条）"]
+        BIN -->|"按 0xe8 + (PC - 0x1154a000) 取 4 字节"| CMP{"逐条比对小端机器码"}
+        DUMP -->|"提取每条 Binary"| CMP
+        CMP -->|"2296 / 2296 匹配 · 覆盖 287 / 540 位置"| RES["Block 0–7 打印并同步完成"]
+    end
+```
+
 ## 5. 实验结论与文件位置
 
 ### 实验结论
 
-- **本次 SIM 仿真执行的指令与编译器生成的 Device 机器码逐条一致。** 与 CPU 模式“用多进程跑本机 x86-64 代码”不同，SIM 模式走真机**同款异构发射接口**，由软件仿真器 `camodel` 在**主机上逐条模拟执行真实的 NPU 机器码**。将 8 份非空日志共同的首条 PC `0x1154a000` 对应到 `hello_world()` 的代码起点后，按每条记录的 PC 计算文件偏移。8 份日志各有 287 条记录，合计 2296 条，全部与 Device ELF 中相应位置的 4 字节机器码匹配。
-- **这 2296 条记录覆盖了 540 个四字节位置中的 287 个。** `hello_world()` 占满 2160 字节的 `.text` 节，共有 `2160 ÷ 4 = 540` 个位置。多份日志中出现的相同指令地址只计一次。
-- **Host 程序完整保留了 Device ELF，并通过运行时装载二进制、查找和发射 Kernel。** 从目标文件和 `demo` 中提取的两份 Device ELF 均为 7152 字节，逐字节一致。Host 反汇编显示，注册路径调用 `aclrtBinaryLoadFromData`，发射路径依次调用 `AscendGetFuncFromBinary` 和 `AscendLaunchKernelWithHostArgs`。
-- **仿真模型将这次发射记录为一个包含 8 个逻辑 Block 的 AIV 子任务。** `demo` 链接了 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so` 两个仿真库。模型记录的 `block_dim = 8` 与发射参数一致，`block_id` 从 0 到 7。每个 Block 打印一次，`aclrtSynchronizeStream` 返回 0。
+- **8 份仿真日志中的 2296 条指令记录全部匹配。** 以共同的首条 PC `0x1154a000` 对应 `hello_world()` 的代码起点，按每条记录的 PC 换算文件偏移。每份日志的 287 条记录中，`Binary` 均与 Device ELF 对应位置的 4 字节机器码一致。
+- **日志覆盖了 540 个四字节位置中的 287 个。** `hello_world()` 占满 2160 字节的 `.text` 节。相同的指令地址只计一次，比对结果仅覆盖日志中出现的位置。
+- **链接前后，Device ELF 的 7152 字节内容逐字节一致。** Host 反汇编显示，注册路径调用 `aclrtBinaryLoadFromData`，发射路径依次调用 `AscendGetFuncFromBinary` 和 `AscendLaunchKernelWithHostArgs`。
+- **仿真模型记录了一个包含 8 个逻辑 Block 的 AIV 子任务。** `demo` 直接依赖 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so`。模型记录的 `block_dim = 8` 与发射参数一致，Block 0 至 7 各打印一次，`aclrtSynchronizeStream` 返回 0。
+
+本次验证限于 SIM 模式下的功能和指令比对。模型报告的运行时间与 tick 数不能直接用于推算物理 NPU 上的 Kernel 执行时间。
 
 ### 文件位置
 
@@ -565,12 +588,14 @@ lab/hello_world/
     │       ├── profile_subtask_log0.toml    子任务类型与 Block 数量
     │       ├── profile_aiv_log0.toml        Block 编号与仿真核编号
     │       └── *.instr_log.dump             各仿真核记录的指令地址和机器码
-    └── sim-build-extra/                     事后分析结果
+    └── sim-build-extra/                     ELF 与指令比对结果
         ├── object-disasm.log                Host 反汇编与重定位记录
+        ├── host-disasm.log                  链接后 demo 的反汇编
+        ├── symbols.log                      Host 目标文件的符号表
         ├── sections.log                     链接前后的节表
         ├── obj.bin、demo.bin                链接前后提取的 Device ELF
         ├── inner-*.log                      Device ELF 的文件头、节表和符号表
         └── trace-check.log                  逐条比对机器码的结果
 ```
 
-`results/` 仅保存在本地。
+`results/` 下的文件由构建脚本、仿真模型和分析命令生成，仅保存本地。

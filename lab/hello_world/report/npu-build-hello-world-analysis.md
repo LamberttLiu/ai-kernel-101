@@ -1,6 +1,6 @@
 ---
 experiment_time: 2026-11-21
-last_edit_time: 2026-12-25
+last_edit_time: 2026-12-28
 description: 记录 Ascend C Hello World 在云端 NPU 上的构建和运行结果，以及在本地对目标文件和可执行文件所做的静态分析。
 conclusion: 在云端 NPU 上，手动执行和脚本运行的 Stream 同步均成功，8 个逻辑 Block 各打印一次 Hello World。毕昇在编译阶段已将完整的 Device ELF 嵌入 Host 目标文件。链接后，Device ELF 的文件偏移从 0x700 变为 0x32f00，7152 字节的内容逐字节一致。
 ---
@@ -498,7 +498,106 @@ Hex dump of section '.data':
 
 **装载地址推导**　设装载偏移为 `B`，按该记录，动态链接器应在 `B + 0x62e48` 写入 `B + 0x62f00`，指向 `.aicore_binary` 的起点。本次没有读取运行中进程的内存。
 
-以上记录给出了 Host 引用 `.aicore_binary` 的方式。下面提取链接前后该节的内容，逐字节比较两份 Device ELF，并检查其中的 Kernel 符号 `hello_world()`。
+### 6.3 Device 二进制的注册路径
+
+[hello_world.cpp](../src/hello_world.cpp) 中没有显式调用 `aclrtBinaryLoadFromData`。在本次 NPU 构建中，毕昇生成的 Host 初始化代码位于 `hello_world.cpp.o` 的 `.text` 节。下面从第 5.3 节的 `.init_array` 条目出发，追踪这段代码如何把 Device ELF 交给运行时。
+
+**定位初始化入口。** 目标文件的 `.init_array` 指向 `.text + 0x668`，对应 `cceModuleCtor`。用支持 AArch64 的 `llvm-objdump` 查看指令及其重定位记录。以下命令沿用第 2.2 节的变量，假定 `llvm-objdump` 已加入 `PATH`。反汇编摘自 `$extra/object-disasm.log`，按调用顺序排列，省略栈帧设置、错误处理等指令，空白已对齐。
+
+```bash
+$ llvm-objdump -d -r -C --no-show-raw-insn "$obj"
+0000000000000668 <cceModuleCtor>:
+ 668:  adrp  x0, 0x0
+       0000000000000668:  R_AARCH64_ADR_PREL_PG_HI21  .text+0x650
+ 66c:  add   x0, x0, #0
+       000000000000066c:  R_AARCH64_ADD_ABS_LO12_NC   .text+0x650
+ 670:  b     0x670
+       0000000000000670:  R_AARCH64_JUMP26            __cce_rtLinkedDevBinaryEagerRegister
+```
+
+目标文件里的跳转地址还需链接器填写，指令下方的重定位记录给出了目标函数。`cceModuleCtor` 将 `.text + 0x650` 处的 `rtRegisterGlobals` 作为回调传给 `__cce_rtLinkedDevBinaryEagerRegister`。
+
+**读取 Device ELF 的地址和长度。** 以下摘录 `$extra/symbols.log` 中的相关符号，以及首次注册时的取值和调用指令。
+
+```bash
+$ readelf -W -s -C "$obj"
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     7: 0000000000000000     8 OBJECT  LOCAL  DEFAULT    7 binHandle
+    17: 0000000000000000     0 SECTION LOCAL  DEFAULT    7 .bss
+    22: 0000000000000650    24 FUNC    LOCAL  DEFAULT    1 rtRegisterGlobals
+
+$ llvm-objdump -d -r -C --no-show-raw-insn "$obj"
+0000000000000140 <__cce_rtLinkedDevBinaryEagerRegister>:
+ 16c:  adrp  x8, 0x0
+       000000000000016c:  R_AARCH64_ADR_PREL_PG_HI21    .data+0x8
+ 170:  ldr   x0, [x8]
+       0000000000000170:  R_AARCH64_LDST64_ABS_LO12_NC  .data+0x8
+ 174:  adrp  x8, 0x0
+       0000000000000174:  R_AARCH64_ADR_PREL_PG_HI21    .data+0x10
+ 178:  ldr   x1, [x8]
+       0000000000000178:  R_AARCH64_LDST64_ABS_LO12_NC  .data+0x10
+ 17c:  adrp  x2, 0x0
+       000000000000017c:  R_AARCH64_ADR_PREL_PG_HI21    .bss
+ 180:  add   x2, x2, #0
+       0000000000000180:  R_AARCH64_ADD_ABS_LO12_NC     .bss
+ 184:  bl    0x184
+       0000000000000184:  R_AARCH64_CALL26              BishengDevBinaryEagerRegister
+
+0000000000000000 <BishengDevBinaryEagerRegister>:
+   c:  stur  x0, [x29, #-8]
+  10:  stur  x1, [x29, #-16]
+  14:  stur  x2, [x29, #-24]
+  6c:  ldur  x0, [x29, #-8]
+  70:  ldur  x1, [x29, #-16]
+  74:  ldur  x3, [x29, #-24]
+  78:  bl    0x78
+       0000000000000078:  R_AARCH64_CALL26              aclrtBinaryLoadFromData
+```
+
+对照第 5.2 节，`x0` 和 `x1` 分别从 `.data + 0x8` 和 `.data + 0x10` 读取 `fatbinDataPtr` 和 `fatbinDataLength`。按第 6.2 节的推导，这两个值分别为 Host 进程中的 `B + 0x62f00` 和 7152 字节。`binHandle` 位于 `.bss` 起点，`x2` 传入它的地址。
+
+`BishengDevBinaryEagerRegister` 保存这三个参数，准备加载选项后，将它们分别放入 `x0`、`x1` 和 `x3`，调用 `aclrtBinaryLoadFromData`。调用成功时，运行时通过第四个参数写回整份 Device ELF 的句柄。
+
+**注册核函数符号。** 首次加载成功后，注册函数从 `.bss` 读取句柄，通过 `blr x8` 调用先前传入的回调。以下摘录回调调用点和 `rtRegisterGlobals` 中的参数来源。
+
+```bash
+$ llvm-objdump -d -r -C --no-show-raw-insn "$obj"
+0000000000000140 <__cce_rtLinkedDevBinaryEagerRegister>:
+ 14c:  str   x0, [sp, #8]
+ 1e4:  ldr   x8, [sp, #8]
+ 1ec:  ldr   x0, [x9]
+       00000000000001ec:  R_AARCH64_LDST64_ABS_LO12_NC  .bss
+ 1f0:  blr   x8
+
+0000000000000650 <rtRegisterGlobals>:
+ 654:  add   x1, x1, #0
+       0000000000000654:  R_AARCH64_ADD_ABS_LO12_NC  hello_world
+ 65c:  add   x2, x2, #0
+       000000000000065c:  R_AARCH64_ADD_ABS_LO12_NC  .rodata.str1.1+0x10a
+ 664:  b     0x664
+       0000000000000664:  R_AARCH64_JUMP26           rtRegisterFuncSymbol
+
+$ readelf -W -S "$obj"
+  [ 8] .rodata.str1.1    PROGBITS        0000000000000000 002318 0001ef 01 AMS  0   0  1
+```
+
+按节表计算，`x2` 指向的字符串位于目标文件偏移 `0x2318 + 0x10a = 0x2422`。从该处读到的字符串为 `_Z11hello_worldv`，可用 `readelf -W -p .rodata.str1.1 "$obj"` 复核。这个符号名还原后就是第 7.2 节在 Device ELF 中看到的 `hello_world()`。
+
+`rtRegisterGlobals` 将二进制句柄、Host 侧 `hello_world` 的地址和这个核函数符号名一并传给 `rtRegisterFuncSymbol`。
+
+**核对链接后的入口。** 第 4.3 节显示 `demo` 的初始化数组从 `0x52328` 开始。以下从 `$extra/demo-relocations.log` 和 `$extra/host-disasm.log` 摘出第二个条目的重定位记录和目标指令。
+
+```bash
+$ readelf -W -r "$demo"
+0000000000052330  0000000000000403 R_AARCH64_RELATIVE                        279cc
+
+$ llvm-objdump -d -C --no-show-raw-insn "$demo"
+ 279cc:  adrp  x0, 0x27000
+ 279d0:  add   x0, x0, #2484
+ 279d4:  b     0x274a4
+```
+
+按第 4.2 节中 `main` 链接前后的位置换算，`cceModuleCtor` 在 `demo` 中的虚拟地址为 `0x27720 - 0x3bc + 0x668 = 0x279cc`，与初始化数组第二项（`0x52328 + 8`）的重定位加数一致。由此可见，注册入口位于进入 `main` 前的初始化路径上。`main` 中的 `hello_world<<<8, 0, stream>>>()` 负责发射本次任务。
 
 ## 7. 提取并检查 Device ELF
 
@@ -598,7 +697,8 @@ Device ELF 的 `.text` 在 `obj.bin` 中的文件偏移为 `0xe8`。按第 5.1 �
 - 手动执行和脚本运行的 Stream 同步结果一致，`aclrtSynchronizeStream` 均返回 0，Block 0 至 7 各打印一次 Hello World。手动执行时先显示 4–7，再显示 0–3，脚本日志中按 0–7 排列。两次输出的内容一致，显示顺序不同，无法据此确定 Block 的调度顺序和物理核分配。
 - 毕昇编译生成的 `hello_world.cpp.o` 已同时包含 AArch64 的 Host 代码和完整的 Device ELF。链接成 `demo` 后，`.aicore_binary` 的文件偏移从 `0x700` 变为 `0x32f00`。从两个文件中分别提取该节，长度均为 7152 字节，`cmp` 确认内容逐字节一致。
 - Host 目标文件中的 `hello_world` 占 64 字节，Device ELF 中的 Kernel 符号 `hello_world()` 占 2160 字节。符号表和重定位记录表明，`fatbinDataPtr` 引用 Device ELF 的起点，`fatbinDataLength` 记录整份 Device ELF 的长度，覆盖文件头、代码、数据和 Kernel 元数据。
-- 本次未检查毕昇内部的编译步骤，也未读取运行中的进程内存。装载后的指针值由 `demo` 中的动态重定位记录推导得出。要确定 Device 二进制的注册时间和装载到 NPU 的时间，还需检查读取指针和长度的代码，并记录运行时接口的调用时刻。
+- Host 初始化代码通过 `aclrtBinaryLoadFromData` 将 Device ELF 的起始地址和长度交给运行时，成功后通过 `rtRegisterFuncSymbol` 注册核函数符号。第 6.3 节从初始化数组、重定位记录和反汇编确认了这条调用路径。
+- 本次未检查毕昇内部的编译步骤，也未读取运行中的进程内存。装载后的指针值由 `demo` 中的动态重定位记录推导得出。现有日志未记录注册接口的实际调用时刻，也无法据此确定 Device 二进制何时装载到 NPU。
 
 下图展示链接前后的 Host ELF、内嵌的 Device ELF 和 `demo` 的部分直接依赖。图中的 `UND` 表示未定义符号。
 

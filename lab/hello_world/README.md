@@ -22,11 +22,11 @@
 
 对照三份 `results/<模式>-build/run.log` 的输出行号，最直接的差异是**打印出现的时机**：CPU 模式的发射调用会同步等待所有子进程退出，因此 8 行 Hello World 全部出现在发射返回**之前**；SIM 和 NPU 的正文都出现在 Stream 同步成功**之后**。
 
-| 模式                                                                     | 发射返回行号 | Stream 同步行号 | Hello World 正文位置                   | Block 打印顺序         |
-| ------------------------------------------------------------------------ | -----------: | --------------: | -------------------------------------- | ---------------------- |
-| [CPU](report/cpu-build-hello-world-analysis.md#12-运行日志)               |           21 |              22 | 第 5–19 行（穿插子进程退出提示）      | 1、6、3、2、0、4、5、7 |
-| [SIM](report/sim-build-hello-world-analysis.md#12-模型启动与-kernel-输出) |           48 |              49 | 第 51–58 行（AIV 前缀集中在第 49 行） | 0 至 7                 |
-| [NPU](report/npu-build-hello-world-analysis.md#22-脚本运行)               |            4 |               5 | 第 7–14 行                            | 0 至 7                 |
+| 模式                                                                 | 发射返回行号 | Stream 同步行号 | Hello World 正文位置           | Block 打印顺序      |
+| ------------------------------------------------------------------ | -----: | ----------: | -------------------------- | --------------- |
+| [CPU](report/cpu-build-hello-world-analysis.md#12-运行日志)            |     21 |          22 | 第 5–19 行（穿插子进程退出提示）        | 1、6、3、2、0、4、5、7 |
+| [SIM](report/sim-build-hello-world-analysis.md#12-模型启动与-kernel-输出) |     48 |          49 | 第 51–58 行（AIV 前缀集中在第 49 行） | 0 至 7           |
+| [NPU](report/npu-build-hello-world-analysis.md#22-脚本运行)            |      4 |           5 | 第 7–14 行                   | 0 至 7           |
 
 NPU [手动运行](report/npu-build-hello-world-analysis.md#21-手动执行)时曾先打印 4–7 再打印 0–3；日志行序只反映终端可见顺序，不代表 Block 的实际调度顺序。
 

@@ -1,6 +1,6 @@
 ---
 experiment_time: 2026-12-21
-last_edit_time: 2026-12-27
+last_edit_time: 2026-12-28
 description: 在 WSL2 上构建并运行 CPU 模式的 Ascend C Hello World，结合进程日志、Host 反汇编与调试库头文件追踪每个 Block 的打印过程。
 conclusion: 本次发射由 8 个子进程分别调用本机 x86-64 函数 hello_world()，Block 0 至 7 各打印一次。父进程等待子进程退出后，发射调用返回。
 ---
@@ -157,7 +157,9 @@ cd results
 mkdir -p cpu-build-extra
 ```
 
-**后续命令均在 `lab/hello_world/results/` 下执行。** 用 `readelf -h` 依次读取目标文件和可执行文件的 ELF 文件头，保存到 `cpu-build-extra/headers.log`。用 `readelf -W -d` 读取 `demo` 的动态节，保存到 `cpu-build-extra/dynamic.log`。
+后续复核命令统一以 `lab/hello_world/results/` 为工作目录。原始日志保留了执行时传入的路径。例如，`headers.log` 中的 `lab/hello_world/results/cpu-build/build/demo` 和 `host-gnu.log` 中的 `results/cpu-build/build/demo` 都对应下文的 `cpu-build/build/demo`。
+
+用 `readelf -h` 依次读取目标文件和可执行文件的 ELF 文件头，保存到 `cpu-build-extra/headers.log`。用 `readelf -W -d` 读取 `demo` 的动态节，保存到 `cpu-build-extra/dynamic.log`。
 
 ```bash
 readelf -h cpu-build/build/CMakeFiles/demo.dir/hello_world.cpp.o cpu-build/build/demo \
@@ -353,9 +355,9 @@ void RunKernelFunctionOnCpu(T kernelFunc, const char* funcName, unsigned numBloc
 
 - **父进程循环拉起子进程（第 106–121 行）**：先记下传入的 Block 总数，再通过 `get_process_num()` 拿到要启动的进程数。每轮循环先调用 `set_block_dim(idx)` 把当前编号 `idx` 设进上下文，紧接着 `fork()` 出子进程——这样每个子进程一出生就“自带”自己的编号，父进程则顺手把子进程 PID 记进 `blks[idx]` 和 `procNameMap`。
 - **子进程只管跑完 Kernel 就退出（第 122–155 行）**：`fork()` 在子进程里返回 `0`，所以子进程会直接进入 `if (pid == 0)` 分支。因为当前构建开启了检查（未定义 `ASCENDC_NPUCHK_OFF`），它会先调用 `AscendCBlockBegin` 和 `set_ffts_base_addr`，再执行 `kernelFunc(args...)`（也就是第 2.2 节的本机 `hello_world()`），最后调用 `AscendCBlockEnd`——执行顺序和第 2.3 节反汇编里看到的完全一致。跑完后在第 154 行直接 `exit(0)` 退出，不会再往下跑循环或 `waitpid`。
-- **父进程等所有子进程都起完后再统一收尾（第 168–174 行）**：父进程拿到的 `pid` 不为 `0`，会跳过 `if (pid == 0)`，继续把所有子进程全部 `fork` 出来；等循环结束（`idx >= processNum`），再按 `0` 到 `processNum - 1` 的下标逐个调用 `waitpid` 等待子进程结束，确认退出状态为 `0` 后打印 `[SUCCESS]`。
+- **父进程逐个取得退出状态（第 168–174 行）**。创建循环结束后，父进程从下标 `0` 开始，依次调用 `waitpid(blks[idx], &status, 0)`。每取得一个子进程的退出状态，就检查 `status`，值为 `0` 时打印该子进程的 `[SUCCESS]` 提示。
 
-这也解开了第 2.3 节反汇编里的“倒挂”现象：源码里子进程分支（`122–155` 行）本来就写在 `waitpid`（`168–174` 行）前面，只是编译器安排机器码地址时把子进程分支挪到了靠后的位置，实际执行依然是“子进程先跑完退出，父进程再 `waitpid` 回收”。
+第 2.3 节中，父进程调用 `waitpid` 的指令位于 `0x28466`，子进程调用 `hello_world()` 的指令位于 `0x28872`。两条指令分属不同进程，地址的先后无法说明谁先执行。父进程调用 `waitpid` 时，若目标子进程已退出，就可以立即取得退出状态。若它仍在运行，父进程会阻塞等待。本次日志没有记录各次 `waitpid` 开始的时刻，无法区分这两种情况。
 
 ```mermaid
 flowchart TD
@@ -400,18 +402,14 @@ flowchart TD
     P2 -.-> CD
     P2 -->|"pid == 0"| C7A
 
-    P3["父进程 (pid != 0) 跳过子分支 · 记录 PID 到 blks 和 procNameMap"]
-    P4["8 次 fork 完成后 · 按 0 到 7 顺序逐个 waitpid(blks[idx])"]
-    P5["检查 status == 0 · 依次打印 SUCCESS (CORE_0 至 CORE_7)"]
-    P6["发射调用返回 main · 继续 aclrtSynchronizeStream"]
-
-    P2 -->|"pid != 0，继续下一轮"| P3
-    P3 -->|"idx == 8 退出循环"| P4
-    C0C -.->|"回收退出状态"| P4
-    C1C -.->|"回收退出状态"| P4
-    CD -.-> P4
-    C7C -.->|"回收退出状态"| P4
-    P4 --> P5 --> P6
+    P2 -->|"父进程完成 8 次 fork"| P3["从 idx = 0 开始"]
+    P3 --> P4["调用 waitpid 等待 blks[idx]"]
+    P4 --> Q{"目标子进程已退出？"}
+    Q -->|"是"| R["waitpid 返回，取得退出状态"]
+    Q -->|"否"| W["阻塞至目标子进程退出"] --> R
+    R --> P5["本次 status 均为 0，打印对应的 SUCCESS"]
+    P5 -->|"还有子进程，idx 加 1"| P4
+    P5 -->|"已取得全部 8 个退出状态"| P6["发射调用返回 main，继续 aclrtSynchronizeStream"]
 ```
 
 回看第 1.2 节，PID 121–128 对应 8 条成功退出记录，正好与这次发射的 8 个 Block 相符。父进程按数组下标等待，因而 `CORE_0` 到 `CORE_7` 的退出提示按编号排列。各子进程自行调用 `printf`，所以 Hello World 的编号顺序可以与退出提示不同。等父进程收完所有退出状态，发射调用才返回到 `main`。
@@ -431,15 +429,17 @@ flowchart TD
 set_ffts_base_addr((uint64_t)0x70e7627f96a0);
 ```
 
-对应的检查日志 `cpu-build/npuchk/_Z11hello_worldv_0_0_vec_npuchk.log` 第 2、4 行用十进制记下了同一个地址，并给出了检查结论：
+对应的检查日志 `cpu-build/npuchk/_Z11hello_worldv_0_0_vec_npuchk.log` 第 2 行用十进制记录了同一个地址。第 4 行将该调用标为 `unsupported`，随后两行仍有该调用的 `RECV_INST` 和 `EXECUTE` 记录。
 
 ```text
 ### set_ffts_base_addr((uint64_t)124139092285088);
 
 [set_ffts_base_addr] unsupported
+[S] [RECV_INST] set_ffts_base_addr type 7
+[S] [EXECUTE] set_ffts_base_addr type 7
 ```
 
-核对编号 0 至 7 的全部文件可以看到，8 个子进程的 `.cce` 文件都记录了 `set_ffts_base_addr`，而 8 份检查日志的第 4 行也都把它标为 `unsupported`（检查库不支持检查该调用）。但结合第 1.2 节的 `run.log` 可知，程序并没有因此中止，8 个 Block 照常完成了打印并成功退出——这也说明 **CPU 调试模式跑通只覆盖调试库支持的那部分检查，遇到标为 `unsupported` 的调用时会跳过而不中断执行**。
+编号 0 至 7 的 8 份 `.cce` 文件都记录了 `set_ffts_base_addr`，对应的 8 份检查日志也都将它标为 `unsupported`。第 1.2 节的 `run.log` 显示，**本次 8 个 Block 均完成打印，8 个子进程均成功退出。** 仅凭这些记录，无法判断调试库对该调用执行或跳过了哪些检查。
 
 ## 4. 调试程序中保留的 Device 二进制
 
@@ -460,7 +460,7 @@ readelf -W -S cpu-build/build/CMakeFiles/demo.dir/hello_world.cpp.o cpu-build/bu
   [26] .aicore_binary    PROGBITS        0000000000034180 031180 01f578 00  WA  0   0  8
 ```
 
-`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。链接后偏移从 [NPU构建模式](npu-build-hello-world-analysis.md#) 的 `0x4c8` 变为 `0x31180`，长度均为 `0x1f578`（128376 字节）。
+`Off` 是文件偏移，`Size` 是节长，两列都用十六进制表示。本次 CPU 构建中，`.aicore_binary` 的文件偏移从目标文件 `hello_world.cpp.o` 中的 `0x4c8` 变为可执行文件 `demo` 中的 `0x31180`，长度均为 `0x1f578`（128376 字节）。
 
 用 GNU dd 按字节跳过 `skip` 指定的偏移，再读取 `count` 指定的长度。目标文件中的切片保存为 `cpu-build-extra/obj.bin`，可执行文件中的切片保存为 `cpu-build-extra/demo.bin`。用 `cmp` 逐字节比较两份切片，紧接着用 `echo $?` 显示上一条命令的退出码。
 
