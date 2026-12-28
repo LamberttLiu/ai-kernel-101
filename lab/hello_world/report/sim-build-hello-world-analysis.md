@@ -395,7 +395,8 @@ __cce_rtKernelEagerLaunch(&hello_world, 8 /* 省略其余参数 */);
 可执行文件中  main - callq 的目标              = 0x1fb30 - 0x1f9a0 = 0x190
 ```
 
-> [!TIP] 为什么链接前显示 0x412，重定位位置却是 0x40e？
+> [!TIP] 
+> 为什么链接前显示 0x412，重定位位置却是 0x40e？
 > 
 > 这和[链接与重定位实验](../../compile_link_load/report/03_link_and_relocation.md)中的 `call add_bias` 相同。这里的 `callq` 占 5 字节。第一个字节在 `0x40d`，后面 4 字节从 `0x40e` 开始，留给链接器填写相对位移。CPU 用下一条指令的地址加上位移，得到调用目标。
 > 
@@ -443,7 +444,8 @@ __cce_rtKernelEagerLaunch(&hello_world, 8 /* 省略其余参数 */);
 | `main` 的 `0x40d` | `__cce_rtKernelEagerLaunch` | Host 函数 `hello_world` 的地址 | `8` |
 | 封装函数的 `0x277` | `AscendLaunchKernelWithHostArgs` | 运行时查到的 Kernel 函数句柄 | `8` |
 
-> [!TIP] 查找 Kernel 时，函数名从哪里传入？
+> [!TIP] 
+> 查找 Kernel 时，函数名从哪里传入？
 > 
 > 在第 3.1 节省略的参数准备指令中，`main` 还单独传入了函数名。以下摘自 `object-disasm.log` 第 301–303、147 行，前一组在 `main` 中，最后一行在封装函数中。
 > ```text
@@ -492,9 +494,8 @@ Num:    Value          Size Type    Bind   Vis      Ndx Name
 
 模块构造函数 `cceModuleCtor` 跳到注册函数。首次注册时，`0x175` 用 `leaq` 取得 `binHandle` 的地址，让装载接口有地方写入句柄。随后 `BishengDevBinaryEagerRegister` 调用 `aclrtBinaryLoadFromData`。到发射阶段，`0x207` 用 `movq` 从同一位置读出句柄，交给 `AscendGetFuncFromBinary`。
 
-> 核对程序初始化入口和两处访问的地址
-
-> 以下为事后在 Windows 上读取留存 ELF 和日志的结果。可在 WSL 中用以下命令复核 `demo` 的节表和动态重定位表。
+> [!TIP] 
+> 核对程序初始化入口和两处访问的地址。以下为读取留存 ELF 和日志的结果。可在 WSL 中用以下命令复核 `demo` 的节表和动态重定位表。
 > 
 > ```bash
 > readelf -W -S sim-build/build/demo | grep '\.init_array'
@@ -503,7 +504,6 @@ Num:    Value          Size Type    Bind   Vis      Ndx Name
 > 
 > - `sections.log` 第 61 行显示，`.init_array` 从 `0x3bd78` 开始，长度为 `0x18` 字节。第二个 8 字节表项位于 `0x3bd80`。它的相对重定位加数为 `0x1fde0`，即装载后在程序基址上加 `0x1fde0` 得到初始化函数地址。
 > - `host-disasm.log` 第 440–441 行中，`0x1fde0` 开始的两条指令与目标文件的 `cceModuleCtor` 对应。第 162 行的 `leaq` 取地址 `0x3f768`，第 197 行的 `movq` 从 `0x3f768` 读值，确认注册和查找使用同一处存储。
-
 
 按程序顺序，初始化阶段装载 Device 二进制，`main` 发射时从这份二进制中查找 Kernel，再用查到的函数句柄和 Block 数提交任务。以上是 Host 文件中能读出的调用关系。要核对仿真模型实际记录了哪些 Device 指令，还需要回到第 2.3 节提取的 `obj.bin` 和运行时生成的指令日志。
 
