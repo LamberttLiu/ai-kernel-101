@@ -158,12 +158,14 @@ $HOME/Ascend/cann-9.1.0/bin/bisheng
 
 `demo` 包含供 x86-64 主机执行的 Host 代码和面向 `dav-2201` 编译的 Device 代码。外层 ELF 的文件头和动态段给出 Host 架构与共享库依赖，节表给出内嵌 Device ELF 的位置。
 
-在实验目录中进入 `results/`，新建 `sim-build-extra/` 保存分析结果。后续命令都在 `lab/hello_world/results/` 中执行。
+在实验目录中进入 `results/`，新建 `sim-build-extra/` 保存分析结果。
 
 ```bash
 cd results
 mkdir -p sim-build-extra
 ```
+
+后续复核命令统一以 `lab/hello_world/results/` 为工作目录。原始 `headers.log` 和 `sections.log` 保留了相对于仓库根目录的输入路径。例如，日志中的 `lab/hello_world/results/sim-build/build/demo` 对应下文的 `sim-build/build/demo`。
 
 ### 2.1 仿真库与动态依赖
 
@@ -230,12 +232,12 @@ dd if=sim-build/build/demo of=sim-build-extra/demo.bin \
   iflag=skip_bytes,count_bytes skip=$((0x3a888)) count=$((0x1bf0)) status=none
 ```
 
-用 `wc -c` 核对长度，`cmp` 逐字节比较两份文件，最后用 `od` 读取 `obj.bin` 的前 4 字节。只有 `cmp` 返回 0 时才会打印 `cmp: identical`。
+用 `wc -c` 核对长度，`cmp` 逐字节比较两份文件，最后用 `hexdump -C` 读取 `obj.bin` 的前 4 字节。只有 `cmp` 返回 0 时才会打印 `cmp: identical`。
 
 ```bash
 wc -c sim-build-extra/obj.bin sim-build-extra/demo.bin
 cmp sim-build-extra/obj.bin sim-build-extra/demo.bin && echo 'cmp: identical'
-od -An -tx1 -N4 sim-build-extra/obj.bin
+hexdump -C -n 4 sim-build-extra/obj.bin
 ```
 
 ```text
@@ -243,7 +245,8 @@ od -An -tx1 -N4 sim-build-extra/obj.bin
  7152 sim-build-extra/demo.bin
 14304 total
 cmp: identical
- 7f 45 4c 46
+00000000  7f 45 4c 46                                       |.ELF|
+00000004
 ```
 
 `cmp: identical` 表明链接前后 `.aicore_binary` 节的 7152 字节内容逐字节一致。开头的 `7f 45 4c 46` 是 ELF 魔数。以下用 `obj.bin` 检查这份内嵌 ELF 的文件头、符号表和节表。
@@ -303,216 +306,83 @@ readelf -WS sim-build-extra/obj.bin > sim-build-extra/inner-sections.log
 hello_world<<<8, 0, stream>>>();
 ```
 
-本节根据 Host 反汇编和重定位记录，核对运行时如何查找 `hello_world()` 的函数句柄，以及发射参数 `8` 如何传到任务提交接口。
+本节主线用 C++ 伪代码概括 Host 侧如何注册 Device 二进制、查找 `hello_world()` 的函数句柄，以及把发射参数 `8` 传到任务提交接口。对应的符号表、反汇编、重定位记录与字节核对另见[Host 反汇编与符号取证附录](appendix-sim-host-disasm.md)。
 
 ### 3.1 从发射语句找到调用目标
 
-**区分两个同名函数。** 用 `readelf` 读取 Host 目标文件的符号表。下文命令仍在 `lab/hello_world/results/` 中执行。
-
-```bash
-readelf -W -s -C sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o \
-  > sim-build-extra/symbols.log
-```
-
-`symbols.log` 第 3、46、61–62 行给出了三个 Host 函数在 `.text` 中的位置。
-
-```text
-Num:    Value          Size Type    Bind   Vis      Ndx Name
- 42: 00000000000001d0   259 FUNC    LOCAL  HIDDEN     1 __cce_rtKernelEagerLaunch
- 57: 0000000000000320    54 FUNC    GLOBAL DEFAULT    1 hello_world
- 58: 0000000000000360   644 FUNC    GLOBAL DEFAULT    1 main
-```
-
-这里的 `hello_world` 只有 54 字节。第 2.3 节的 `hello_world()` 有 2160 字节。虽然两张符号表中它们的 `Ndx` 都是 1，但这个编号只在各自的 ELF 内有效。
+Host 符号表中也有一个 `hello_world`，但它只有 54 字节，与第 2.3 节 2160 字节的 Device 侧 `hello_world()` 不是同一段代码。虽然两张符号表中它们的 `Ndx` 都是 1，但这个编号只在各自的 ELF 内有效。
 
 | 所查文件 | 第 1 号节 | 对应代码 |
 | --- | --- | --- |
 | 外层 `hello_world.cpp.o` | Host 的 `.text` | 从节内偏移 `0x320` 开始的 54 字节，供 x86-64 使用 |
 | 内层 `obj.bin` | Device 的 `.text` | 从节内偏移 `0` 开始的 2160 字节，供仿真模型执行 |
 
-**定位发射语句。** 用 CANN 附带的 `llvm-objdump` 反汇编外层目标文件。`-d` 显示指令，`-r` 在指令下方列出重定位记录，`-C` 还原 C++ 符号名，`--no-show-raw-insn` 隐去机器码字节。
-
-```bash
-"$HOME/Ascend/cann-9.1.0/bin/llvm-objdump" -d -r -C --no-show-raw-insn \
-  sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o \
-  > sim-build-extra/object-disasm.log
-```
-
-源码中，发射语句位于创建 Stream 和同步 Stream 之间。在 `object-disasm.log` 的 `<main>` 下，先用这两个接口定位，再看中间的 `hello_world` 和常数 `8`。以下摘自第 255、289–290、304–305、307、310–311、317–318 行，省略了其他参数准备、打印和错误处理指令。
-
-```text
-0000000000000360 <main>:
-             3c4:   callq  0x3c9
-00000000000003c5:   R_X86_64_PLT32   aclrtCreateStream-0x4
-
-             3f5:   leaq   (%rip), %rdi # 0x3fc
-00000000000003f8:   R_X86_64_PC32    hello_world-0x4
-             400:   movl   $8, %esi
-             40d:   callq  0x412
-000000000000040e:   R_X86_64_PLT32   __cce_rtKernelEagerLaunch-0x4
-
-             422:   callq  0x427
-0000000000000423:   R_X86_64_PLT32   aclrtSynchronizeStream-0x4
-```
-
-先读中间的三条指令。带 `R_X86_64_` 的行是给链接器的重定位记录，和上一条指令配对读。这里采用 AT&T 语法，源操作数写在前面，目的操作数写在后面。按本次 Linux x86-64 的调用约定，前两个参数分别放在 `%rdi` 和 `%rsi` 中。这里第二个参数只用到 `%rsi` 的低 32 位，写作 `%esi`。
-
-| 指令位置 | 操作 | 对这次发射的含义 |
-| --- | --- | --- |
-| `0x3f5` | `leaq` 计算地址，`0x3f8` 的记录指定符号 `hello_world` | 把 **Host 函数的地址** 放进 `%rdi`，此时没有调用它 |
-| `0x400` | `movl` 把立即数 `$8` 写进 `%esi` | 准备第二个参数，即 Block 数 `8` |
-| `0x40d` | `callq` 发起调用，`0x40e` 的记录指定符号 `__cce_rtKernelEagerLaunch` | 控制权转到 **Host 发射封装函数** |
-
-只保留这两个参数，可以把上面三条指令读成一行伪代码。其余参数包括 Stream，均在这里省略。
+`main` 并没有直接调用 Host 侧的 `hello_world`。在创建 Stream（`aclrtCreateStream`）和同步 Stream（`aclrtSynchronizeStream`）之间，它把 Host 函数地址 `&hello_world` 和 Block 数 `8` 传给编译器生成的发射封装函数 `__cce_rtKernelEagerLaunch`。
 
 ```cpp
+// main 中位于 aclrtCreateStream 和 aclrtSynchronizeStream 之间
 __cce_rtKernelEagerLaunch(&hello_world, 8 /* 省略其余参数 */);
 ```
 
+符号表与 `main` 反汇编取证见[发射语句的符号表与反汇编](appendix-sim-host-disasm.md#发射语句的符号表与反汇编)。
+
 ### 3.2 对照链接后的调用地址
 
-用 `llvm-objdump` 反汇编链接后的 `demo`，将结果保存到 `sim-build-extra/host-disasm.log`。
+在链接后的可执行文件 `demo` 中，`main`（`0x1fb30`）仍装载 Host 函数 `hello_world`（`0x1faf0`）和常数 `8`，并调用 `0x1f9a0`。链接前后，`main` 与 `__cce_rtKernelEagerLaunch` 的地址差保持 `0x190` 字节不变，确认该调用目标与目标文件中的重定位记录一致。
 
-```bash
-"$HOME/Ascend/cann-9.1.0/bin/llvm-objdump" -d -C --no-show-raw-insn \
-  sim-build/build/demo > sim-build-extra/host-disasm.log
-```
-
-以下摘自 `host-disasm.log` 第 270、288、324、326、329 行。左列为 `demo` 中的链接地址。
-
-```text
-000000000001faf0 <hello_world>:
-000000000001fb30 <main>:
-           1fbc5:   leaq   -220(%rip), %rdi  # 0x1faf0
-           1fbd0:   movl   $8, %esi
-           1fbdd:   callq  0x1f9a0
-```
-
-`leaq` 算出的 `0x1faf0` 正好是 Host 函数 `hello_world` 的入口。`callq` 的目标则是 `0x1f9a0`。用第 3.1 节符号表里的位置核对，封装函数在 `main` 前面 `0x190` 字节，链接后这段距离保持不变。
-
-```text
-目标文件中    main - __cce_rtKernelEagerLaunch = 0x360 - 0x1d0 = 0x190
-可执行文件中  main - callq 的目标              = 0x1fb30 - 0x1f9a0 = 0x190
-```
-
-**调用目标与重定位位置。** 目标文件中，`callq` 从 `0x40d` 开始，占 5 字节。首字节是操作码，后 4 字节是相对位移，链接器从 `0x40e` 开始填写。CPU 将位移加到下一条指令的地址上，得到调用目标。
-
-- 链接前，位移暂为 0，反汇编器显示 `0x40d + 5 + 0 = 0x412`。
-- 链接后，位移为 `-0x242`，目标是 `0x1fbdd + 5 - 0x242 = 0x1f9a0`。
-
-重定位记录中的 `-0x4` 用来补偿位移字段起点到下一条指令之间的 4 字节。[链接与重定位实验](../../compile_link_load/report/03_link_and_relocation.md)中的 `call add_bias` 使用相同的寻址方式。
+链接后 `demo` 的反汇编与重定位位移核对见[链接后调用地址与重定位核对](appendix-sim-host-disasm.md#链接后调用地址与重定位核对)。
 
 ### 3.3 从 Block 数追到提交接口
 
-回到 `object-disasm.log`，按函数名找到 `__cce_rtKernelEagerLaunch`。以下摘自第 129、135、145–153、171–172、178–179 行，保留查找 Kernel、检查返回值和提交任务的相关指令。
+只保留与查找和提交相关的参数与控制流，发射封装函数 `__cce_rtKernelEagerLaunch` 的逻辑可以读成下面的伪代码。
 
-```text
-00000000000001d0 <__cce_rtKernelEagerLaunch>:
-             1e0:   movl   %esi, -12(%rbp)
-
-             207:   movq   (%rip), %rdi  # 0x20e
-000000000000020a:   R_X86_64_PC32    .bss-0x4
-             20e:   movq   16(%rbp), %rsi
-             212:   leaq   -64(%rbp), %rdx
-             216:   callq  0x21b
-0000000000000217:   R_X86_64_PLT32   AscendGetFuncFromBinary-0x4
-             21b:   movl   %eax, -68(%rbp)
-             21e:   cmpl   $0, -68(%rbp)
-             222:   je     0x25e
-
-             25e:   movq   -64(%rbp), %rdi
-             262:   movl   -12(%rbp), %esi
-             277:   callq  0x27c
-0000000000000278:   R_X86_64_PLT32   AscendLaunchKernelWithHostArgs-0x4
+```cpp
+void __cce_rtKernelEagerLaunch(void* hostFunc, uint32_t blockDim,
+                               /* 省略其余参数 */, const char* kernelName) {
+    uint32_t savedBlockDim = blockDim; // 保留传入的 Block 数 8
+    void* funcHandle;
+    // binHandle 来自 .bss（见第 3.4 节），kernelName 为栈上传入的 "_Z11hello_worldv"
+    int ret = AscendGetFuncFromBinary(binHandle, kernelName, &funcHandle);
+    if (ret == 0) {
+        AscendLaunchKernelWithHostArgs(funcHandle, savedBlockDim /* 省略其余参数 */);
+    }
+}
 ```
 
-先只跟踪 `8`。这里的 `-12(%rbp)` 表示函数栈上的一个存储位置。`0x1e0` 把 `%esi` 中的 `8` 存进去，`0x262` 又从同一位置把它读回 `%esi`。因此，执行到 `0x277` 时，提交接口的第二个参数仍是 `8`。
-
-再看提交接口的第一个参数。它来自另一个栈位置 `-64(%rbp)`。
-
-1. **查找 Kernel。** `0x212` 用 `leaq` 取这个位置的地址，交给 `AscendGetFuncFromBinary` 写入查找结果。
-2. **检查返回值。** `0x21b` 保存 `%eax` 中的返回值，`cmpl` 将它与 0 比较。相等时，`je` 跳到 `0x25e`。非零时走错误处理分支，原日志第 170 行的 `jmp 0x2cd` 跳过提交。
-3. **提交 Kernel。** `0x25e` 用 `movq` 读出该位置保存的函数句柄，放入 `%rdi`。随后恢复 Block 数，调用 `AscendLaunchKernelWithHostArgs`。
-
-两次调用虽然都用 `%rdi` 和 `%esi` 传参，第一个参数的含义已经发生了变化。
+封装函数先用 `binHandle` 和修饰后的 Kernel 名 `"_Z11hello_worldv"`（与第 2.3 节元数据节名 `.ascend.meta._Z11hello_worldv` 的后缀一致）调用 `AscendGetFuncFromBinary`，查出 Kernel 函数句柄；只有返回值为 `0` 时，才把查到的 `funcHandle` 和保留下来的 Block 数 `8` 交给 `AscendLaunchKernelWithHostArgs` 提交任务，非零时跳过提交。
 
 | 调用位置 | 调用目标 | 第一个参数 | 第二个参数 |
 | --- | --- | --- | --- |
 | `main` 的 `0x40d` | `__cce_rtKernelEagerLaunch` | Host 函数 `hello_world` 的地址 | `8` |
 | 封装函数的 `0x277` | `AscendLaunchKernelWithHostArgs` | 运行时查到的 Kernel 函数句柄 | `8` |
 
-**Kernel 名称的传递。** `main` 除了传入 Host 函数地址，还通过栈传入 Kernel 名称的地址。以下摘自 `object-disasm.log` 第 301–303、147 行，前一组指令位于 `main`，最后一条位于 `__cce_rtKernelEagerLaunch`。
-
-```text
-             3ea:   leaq   (%rip), %rax  # 0x3f1
-00000000000003ed:   R_X86_64_PC32    .L__unnamed_1-0x4
-             3f1:   movq   %rax, (%rsp)
-
-             20e:   movq   16(%rbp), %rsi
-```
-
-`symbols.log` 第 23 行显示，`.L__unnamed_1` 位于第 8 号节，节内偏移为 `0x10a`，长度为 17 字节。`sections.log` 第 15 行显示，第 8 号节 `.rodata.str1.1` 的文件偏移为 `0x2278`。两者相加得到该符号在目标文件中的偏移 `0x2382`。用 `od` 从这里读取 17 字节。
-
-```bash
-od -An -tc -j $((0x2278 + 0x10a)) -N 17 sim-build/build/CMakeFiles/demo.dir/hello_world.cpp.o
-```
-
-```text
-   _   Z   1   1   h   e   l   l   o   _   w   o   r   l   d   v
-  \0
-```
-
-前 16 字节组成字符串 `_Z11hello_worldv`，与第 2.3 节元数据节名 `.ascend.meta._Z11hello_worldv` 的后缀一致。最后一个字节是字符串终止符 `\0`。
-
-`main` 将字符串地址写入 `(%rsp)`。`callq` 压入返回地址，封装函数在入口处保存旧的 `%rbp`，两者各占 8 字节。建立栈帧后，`0x20e` 处的指令从 `16(%rbp)` 取出字符串地址，放入 `%rsi`，作为 `AscendGetFuncFromBinary` 的第二个参数。
+封装函数反汇编与栈槽核对见[封装函数反汇编与栈槽核对](appendix-sim-host-disasm.md#封装函数反汇编与栈槽核对)，Kernel 名称的栈传递与 `hexdump -C` 字节核对见[符号名栈传递与字节核对](appendix-sim-host-disasm.md#符号名栈传递与字节核对)。
 
 ### 3.4 二进制的注册路径
 
-第 3.3 节中，`0x207` 从 `.bss` 起点读取 `AscendGetFuncFromBinary` 的第一个参数。`symbols.log` 第 3、11、19 行显示，这里存放的是 `binHandle`。它标识整份 Device 二进制，查找得到的函数句柄则标识其中一个 Kernel。
+`binHandle` 标识整份 Device 二进制，查找得到的 `funcHandle` 则标识其中一个 Kernel。在 Host 目标文件 `hello_world.cpp.o` 中，`binHandle` 位于 `.bss` 起点。链接成 `demo` 后，它位于 `.bss + 0x8`。
 
-```text
-Num:    Value          Size Type    Bind   Vis      Ndx Name
-  7: 0000000000000000     8 OBJECT  LOCAL  DEFAULT    7 binHandle
- 15: 0000000000000000     0 SECTION LOCAL  DEFAULT    7 .bss
+从 `.init_array` 可以定位到进入 `main` 前执行的模块构造函数 `cceModuleCtor`。首次注册时，注册代码将 `binHandle` 的地址传给装载接口 `aclrtBinaryLoadFromData`，用于接收第 3.3 节发射时读取的句柄。
+
+```cpp
+static void* binHandle; // 目标文件中位于 .bss + 0，链接后的 demo 中位于 .bss + 0x8
+
+// 程序进入 main 前由 .init_array 调用
+void cceModuleCtor() {
+    __cce_rtLinkedDevBinaryEagerRegister(/* 省略其余参数 */);
+}
+
+void __cce_rtLinkedDevBinaryEagerRegister(/* 省略其余参数 */) {
+    // 首次注册时传入 &binHandle，由装载接口写入句柄
+    BishengDevBinaryEagerRegister(/* 省略其余参数 */, &binHandle);
+}
+
+void BishengDevBinaryEagerRegister(/* 省略其余参数 */, void** outHandle) {
+    aclrtBinaryLoadFromData(/* 省略其余参数 */, outHandle);
+}
 ```
 
-按调用方向排列 `object-disasm.log` 中的三组指令，分别摘自第 474、476–477 行，第 86、101–104 行和第 6、30–31 行。
-
-```text
-0000000000000610 <cceModuleCtor>:
-             617:   jmp    0x61c
-0000000000000618:   R_X86_64_PLT32   __cce_rtLinkedDevBinaryEagerRegister-0x4
-
-0000000000000140 <__cce_rtLinkedDevBinaryEagerRegister>:
-             175:   leaq   (%rip), %rdx  # 0x17c
-0000000000000178:   R_X86_64_PC32    .bss-0x4
-             17c:   callq  0x181
-000000000000017d:   R_X86_64_PLT32   BishengDevBinaryEagerRegister-0x4
-
-0000000000000000 <BishengDevBinaryEagerRegister>:
-              67:   callq  0x6c
-0000000000000068:   R_X86_64_PLT32   aclrtBinaryLoadFromData-0x4
-```
-
-模块构造函数 `cceModuleCtor` 跳到注册函数。首次注册时，`0x175` 用 `leaq` 取得 `binHandle` 的地址，让装载接口有地方写入句柄。随后 `BishengDevBinaryEagerRegister` 调用 `aclrtBinaryLoadFromData`。到发射阶段，`0x207` 用 `movq` 从同一位置读出句柄，交给 `AscendGetFuncFromBinary`。
-
-**初始化入口。** 用 `readelf` 检查 `demo` 中的 `.init_array` 节和第二个表项的动态重定位记录。
-
-```bash
-readelf -W -S sim-build/build/demo | grep '\.init_array'
-readelf -W -r sim-build/build/demo | grep '000000000003bd80'
-```
-
-```text
-  [21] .init_array       INIT_ARRAY      000000000003bd78 039d78 000018 00  WA  0   0  8
-000000000003bd80  0000000000000008 R_X86_64_RELATIVE                         1fde0
-```
-
-`.init_array` 的起始地址为 `0x3bd78`，长度为 `0x18` 字节。每个表项占 8 字节，第二项位于 `0x3bd80`。该项的重定位类型为 `R_X86_64_RELATIVE`，加数为 `0x1fde0`，装载后的初始化函数地址为程序装载基址加 `0x1fde0`。
-
-`host-disasm.log` 第 440–441 行显示，`0x1fde0` 处的指令与目标文件中的 `cceModuleCtor` 对应。第 162 行的 `leaq` 取得地址 `0x3f768`，第 197 行的 `movq` 从同一地址读值，确认注册和查找使用同一处存储。
-
-以上调用关系来自 Host 程序的静态分析。第 4 节用仿真模型生成的任务记录和指令日志核对本次运行。
+注册链反汇编、`.bss` 符号与 `.init_array` 初始化入口核对见[二进制注册链与初始化入口核对](appendix-sim-host-disasm.md#二进制注册链与初始化入口核对)。第 4 节用仿真模型生成的任务记录和指令日志核对本次运行。
 
 ## 4. 仿真任务与指令比对
 
@@ -654,6 +524,38 @@ distinct offsets 287 of 540
 ```
 
 每份日志有 287 条记录，共 `8 × 287 = 2296` 条，全部匹配。`.text` 共含 `0x870 / 4 = 540` 个四字节位置。不同日志中相同的偏移只计一次，合计覆盖其中 287 个位置。
+
+### 4.4 SIM 运行机制与比对总览
+
+下图串联本次 SIM 实验的全链路。
+
+- 链接阶段把仿真库写进 `demo` 的动态依赖；
+- 运行时 Host 先装载内嵌 Device ELF 再通过仿真库调度 8 个向量核，最后把仿真器吐出的 `*.instr_log.dump` 与静态提取的 `obj.bin` 机器码逐条对上。
+
+```mermaid
+flowchart TD
+    subgraph Build["1. 构建与静态提取（第 1–2 章）"]
+        O["hello_world.cpp.o · 含 .aicore_binary（7152 字节）"] -->|"链接生成"| D["demo · x86-64 可执行文件"]
+        SIMLIB["仿真库 · libruntime_camodel.so 与 libnpu_drv_camodel.so"] -->|"写入 NEEDED / RPATH"| D
+        O -.->|"dd 提取（第 2.2 节）"| BIN["obj.bin · .text 偏移 0xe8，长 0x870（540 个位置）"]
+    end
+
+    subgraph Host["2. Host 注册与发射（第 3 章）"]
+        D -->|"main 前由 .init_array 触发 cceModuleCtor"| REG["aclrtBinaryLoadFromData · 装载并写入 binHandle（.bss）"]
+        D -->|"main 发射 hello_world（8 个 Block）"| LAUNCH["__cce_rtKernelEagerLaunch（&hello_world, 8）"]
+        REG -->|"binHandle"| LOOKUP["AscendGetFuncFromBinary · 按 _Z11hello_worldv 查 funcHandle"]
+        LAUNCH --> LOOKUP
+        LOOKUP -->|"ret == 0"| SUBMIT["AscendLaunchKernelWithHostArgs（funcHandle, 8）"]
+    end
+
+    subgraph Sim["3. 仿真执行与机器码核对（第 4 章）"]
+        SUBMIT -->|"camodel 调度 8 个 AIV Block"| CORES["72 个仿真子核中 8 个干活 · core0–core3 的 veccore0 / veccore1"]
+        CORES -->|"各自记录指令流水"| DUMP["8 份非空 *.instr_log.dump · 各 287 条 PC + Binary（共 2296 条）"]
+        BIN -->|"按 0xe8 + (PC - 0x1154a000) 取 4 字节"| CMP{"逐条比对小端机器码"}
+        DUMP -->|"提取每条 Binary"| CMP
+        CMP -->|"2296 / 2296 匹配 · 覆盖 287 / 540 位置"| RES["Block 0–7 打印并同步完成"]
+    end
+```
 
 ## 5. 实验结论与文件位置
 

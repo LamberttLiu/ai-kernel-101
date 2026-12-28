@@ -12,10 +12,10 @@ to_do_list:
   - 逐节对照实验报告，核对正文和图注中的技术结论、关键数据及适用范围。
   - 通读全文，统一术语，精简重复表述，检查段落衔接。
   - 核对外部链接、引用内容和资料版本，查证图 3 参考素材 cuda_streams.png 的作者、原始链接及许可。
-  - 在手机上预览六张插图、公式和代码，检查缩放后的可读性。
+  - 在手机上预览五张插图、公式和代码，检查缩放后的可读性。
   - 发布前检查目标平台的排版、图片显示和链接跳转，确认未泄露私密信息。
 start_time: 2026-11-01
-last_edit_time: 2026-12-25
+last_edit_time: 2026-12-28
 description: 从无卡电脑和云端真机上相同的八行打印出发，在 AArch64 程序中找到 Device ELF，沿着 Host 的发射与同步调用，辨认 CPU、SIM 和 NPU 各自执行的代码。
 ---
 
@@ -155,20 +155,11 @@ Linux 启动 `demo`，把程序中需要装载的部分映射到 Host 进程。�
 hello_world<<<8, 0, stream>>>();
 ```
 
-刚才花了不少工夫才找到 Device 程序的地址和长度，可是从头到尾读一遍 `main()`，里面既没有 `fatbinDataPtr`，也没有 `fatbinDataLength`。运行时从哪里拿到这份程序？
+第二节找到了 Device 程序的地址和长度，可这行代码只写了核函数名和启动配置。运行时从哪里拿到那份 Device 程序？
 
-再看一次 [NPU 构建产物的重定位记录](../../lab/hello_world/report/npu-build-hello-world-analysis.md#53-data-内容与重定位记录)。这次看的是 `.init_array`，它的第一个条目指向模块初始化函数 `cceModuleCtor`。顺着[注册路径的反汇编](../../lab/hello_world/report/sim-build-hello-world-analysis.md#32-二进制的注册路径)往下读，可以从这个函数一路追到运行时的装载接口 `aclrtBinaryLoadFromData`。这里展开的是 SIM 版的指令，[两种构建的对照](../../lab/hello_world/README.md#host-发射点)显示 NPU 版也有这条调用路径。
+编译器还生成了[注册代码](../../lab/hello_world/report/sim-build-hello-world-analysis.md#34-二进制的注册路径)，负责把整份 Device 程序的起始地址和长度交给运行时。到了 `main()` 里的启动语句，Host 用外层 `hello_world` 的地址标识要执行的核函数，指定这次启动 8 个 Block，并把任务提交到 `stream`。Device 执行的核函数代码就在内层 ELF 里。
 
-把**程序初始化时的注册**和 **`main()` 里的单次发射**并排看，两者的分工就很清楚了。
-
-| 要解决的问题 | 在这份 Host 代码里找到了什么 |
-| --- | --- |
-| 运行时怎样拿到整份 Device 程序？ | 注册路径调用 `aclrtBinaryLoadFromData`。前面找到的指针和长度描述了整份 Device ELF，共 7152 字节。 |
-| 这次启动要执行哪个函数？ | `main` 取得外层 `hello_world` 的地址，设置 Block 数 8，调用 `__cce_rtKernelEagerLaunch`。沿正常分支能找到查找函数和发射任务的调用。 |
-
-这也解释了外层那个同名函数的用途。Host 把它的地址传给运行时的发射函数，CPU 不需要跳进内层的 2160 字节去执行 NPU 指令。反汇编能看出这些调用关系，至于 Device 程序究竟在什么时候装入 NPU，这次实验没有跟踪。
-
-把“装载程序”和“提交任务”分开，还有一个好处。假设接着再发射一次同样的 Kernel，把 Block 数改成 4，变的是这次任务的分工；核函数里读取编号和打印的逻辑完全可以沿用。程序描述要做什么，每次发射再给出这一轮的参数、Block 数和 Stream。
+**注册程序和发射任务是两件事。** 假设接下来把 `8` 改成 `4`，再发射一次同样的 Kernel，沿用的还是那份 Device 程序。这一次，`GetBlockNum()` 返回 4，参与打印的 Block 编号也就变成了 0 至 3。
 
 ## 启动调用返回，Host 就可以收尾了吗？
 
@@ -229,44 +220,21 @@ process_exit=1
 
 实际一查，[三份程序都有这个节](../../lab/hello_world/README.md#内嵌的-device-elf)。从 CPU 版里还能提取出一份完整的 Device ELF，足有 128376 字节，比真机版里的 7152 字节大得多。怎么判断这次打印究竟用到了哪份代码？
 
-还是看 `main()` 执行到启动语句时，把函数地址交给了谁。
+答案在[CPU 调试库的执行过程](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#31-父进程和子进程的分工)里。用 `--run-mode=cpu` 构建后，程序执行到启动语句时，调试库会为每个 Block 创建一个子进程。子进程在本机 CPU 上调用编译成 x86-64 代码的 `hello_world()`，读取自己的 Block 编号并打印。
 
-CPU 版本在编译和链接时都使用了 `--run-mode=cpu`，链接了 CPU 调试库。在[这份程序的发射点](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#22-发射点与本机函数)，`main` 把一个函数指针（function pointer）和数字 8 交给了 `RunKernelFunctionOnCpu`。顺着指针找到的 `hello_world()` 就在外层 x86-64 程序里，它会读取 Block 信息，最后跳到本机的 `printf`。
-
-调试库的实现也能和日志对上：父进程创建子进程，子进程通过刚才那个指针调用函数，父进程等待它们退出。本次日志里有 8 个子进程的退出记录，全部八行 Hello World 都出现在 Host 提示启动调用返回之前。拿这次 CPU 调试的先后顺序去推测真机上的异步执行，就会得出错误的判断。
+父进程要等这些子进程退出，启动调用才返回。这也解释了为什么在[本次 CPU 运行日志](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#12-运行日志)里，八行 Hello World 全都出现在 Host 提示启动调用返回之前。这个顺序不能用来推断真机上的异步执行过程。
 
 那 `main()` 里的 Device 选择、流同步为什么也能成功？这份 CPU 程序还链接了 `libcpudebug_acl_stub.so`。调试环境用桩函数（stub）替代部分 ACL 操作，让 Host 代码在没有物理 NPU 时也能往下走。因此，即便日志里出现了 `aclrtSetDevice: ret=0`，也不能据此认定程序访问了真机。
 
 现在可以确认，打印用到了 Host 上的函数。而且[八份调试检查日志](../../lab/hello_world/report/cpu-build-hello-world-analysis.md#32-调试日志)都报告 `set_ffts_base_addr` 不受支持。可见，即使打印完全符合预期，也要留意调试环境覆盖了哪些操作。
 
-## SIM 仿真能把运行记录对回文件里的指令
+## 同一台电脑上，SIM 和 CPU 调试有什么区别？
 
-SIM 也运行在这台电脑上。换成 SIM 之后，还能找到刚才那个调用本机函数的过程吗？
+换成 SIM 模式，打印任务交给了运行在 Host 上的仿真模型。[模型的任务记录](../../lab/hello_world/report/sim-build-hello-world-analysis.md#41-从任务记录找到指令日志)里有一项向量任务，`block_dim = 8`，正好对应启动语句里的 `8`。
 
-在 SIM 和 NPU 两份目标文件中，发射点都调用了第三节见过的 `__cce_rtKernelEagerLaunch`。更有意思的是，把它们各自带着的 Device ELF 取出来，用 `cmp` 再比较一次，**两份 7152 字节的 Device 程序逐字节一致**。这次比较跨越了两台机器，外层程序一个面向 x86-64，一个面向 AArch64。
+模型执行的是哪份代码？从本地 SIM 和云端 NPU 的构建产物中分别取出 Device ELF，[逐字节比较](../../lab/hello_world/README.md#内嵌的-device-elf)后发现，尽管两台机器的 Host 架构不同，**这两份 7152 字节的 Device 程序完全相同**。
 
-两条路径的分歧在链接时就能看出来。SIM 的[动态依赖](../../lab/hello_world/report/sim-build-hello-world-analysis.md#21-仿真库与动态依赖)里多了 `libruntime_camodel.so` 和 `libnpu_drv_camodel.so`。运行时，Host 上的仿真模型启动，记录了一项包含 8 个 Block 的 AIV 向量任务，最终正常停止。云端则由物理 NPU 执行任务。
-
-模型还留下了指令日志。前面我们只能说 Device ELF 藏在文件里，现在终于可以反过来问一句：**模型记录下来的指令，能在那份 ELF 里找到吗？**
-
-不必先学会读汇编。拿[前两条记录](../../lab/hello_world/report/sim-build-hello-world-analysis.md#42-从指令地址换算文件偏移)来说，先看程序计数器（PC）和该地址上读到的机器码 `Binary` 就够了。
-
-```text
-PC: 0x1154a000   Binary: 0x073a7fc0   MOV_XD_IMM
-PC: 0x1154a004   Binary: 0x077b0010   MOVK
-```
-
-八份非空日志的首条地址都是 `0x1154a000`。先假设这个地址对应 Device ELF 的代码节起点。第二条地址比它大 4，去文件里也应该往后找 4 个字节。内层节表说 `.text` 从 `0xe8` 开始，所以要找的位置是 `0xe8 + 4 = 0xec`。
-
-从这里读出四个字节 `10 00 7b 07`。这份 ELF 采用小端序，地址最低处的 `10` 是这个数的最低字节。把四个字节读成一个 32 位数，得到 `0x077b0010`，和日志第二行对上了。
-
-![SIM 日志中 PC 为 0x1154a004 的 MOVK 指令对应 Device ELF 文件偏移 0xec，四个字节 10 00 7b 07 按小端序读为 0x077b0010](../assets/figures/gen/01-fig5-sim-pc-elf-mapping.png)
-
-*图 5　假设首条 PC 对应 `obj.bin` 的 `.text` 起点。第二条指令的 PC 增加了 4 字节，文件偏移也从 `0xe8` 增至 `0xec`。沿红色色带看，最低地址处的 `10` 落在读数的最右侧。按小端序读出的 `0x077b0010` 与底部 SIM 日志中 `MOVK` 的 `Binary` 一致。云端未采集真机指令轨迹。*
-
-接着对每条记录都按地址差去找。这样即使程序发生跳转，也能找到它应当对应的位置。八份日志各有 287 条，合计 **2296 条记录全部匹配**。注意，多个 Block 会经过相同的代码位置；把重复地址去掉，2160 字节的代码节里共有 540 个四字节位置，这次实际对上了其中的 287 个。
-
-至此可以回答开头的问题了：CPU 路径直接执行本机函数，SIM 路径由模型模拟执行 Device 指令。这次 SIM 和 NPU 携带的 Device 程序相同，执行它的环境不同。
+这就回答了开头的问题。CPU 调试直接执行本机函数。SIM 和 NPU 在本例中使用同一份 Device 程序，前者由软件模型模拟执行，后者由物理 NPU 执行。
 
 # 五、打印出 Hello World，究竟证明了什么？
 
@@ -300,9 +268,9 @@ $$
 
 假设每个 Block 最多处理连续的 128 个元素。前七个处理完 $7 \times 128 = 896$ 个，第 7 号就要从下标 896 开始，到 999 结束，只剩 104 个元素。如果仍然照搬前面的长度，就会多处理 24 个。发射语句里的 `8` 没有替我们解决这个问题。
 
-![1000 个元素分给 8 个逻辑 Block。Block 7 将下标 896 到 999 的 104 对输入逐项相加并写回结果，红线右侧的 24 个位置越界](../assets/figures/gen/01-fig6-vector-add-tail.png)
+![1000 个元素分给 8 个逻辑 Block。Block 7 将下标 896 到 999 的 104 对输入逐项相加并写回结果，红线右侧的 24 个位置越界](../assets/figures/gen/01-fig5-vector-add-tail.png)
 
-*图 6　上方标出 8 个逻辑 Block 各自负责的下标范围。下方沿同一列往下看，Block 7 搬入 `x` 和 `y` 中下标相同的两个元素，相加后把结果写回 `z` 的同一位置。红线左侧有 104 对有效输入，右侧的 24 个位置已越界，不能读写。图中只示意数据切分与搬运，未执行向量加实验。*
+*图 5　上方标出 8 个逻辑 Block 各自负责的下标范围。下方沿同一列往下看，Block 7 搬入 `x` 和 `y` 中下标相同的两个元素，相加后把结果写回 `z` 的同一位置。红线左侧有 104 对有效输入，右侧的 24 个位置已越界，不能读写。图中只示意数据切分与搬运，未执行向量加实验。*
 
 即使分好了工，这 104 对输入又在哪里？假设数据最初在 Host 内存里，结果最后也要交给 Host 检查。Host 需要准备 Device 缓冲区，安排输入传输；轮到第 7 号 Block 时，它要怎样把自己负责的那段数据送到计算单元，又怎样写回结果？等到 Host 要逐项核对答案时，还得确认结果已经拷回。
 

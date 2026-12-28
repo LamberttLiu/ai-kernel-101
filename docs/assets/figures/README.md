@@ -8,13 +8,12 @@
 | 链接前后的 Device ELF | [PNG](gen/01-fig2-elf-fatbin-reloc.png) · [SVG](gen/01-fig2-elf-fatbin-reloc.svg) | [绘图脚本](src/01-fig2-elf-fatbin-reloc.py) |
 | Host 发射与流同步 | [PNG](gen/01-fig3-host-kernel.png) · [SVG](gen/01-fig3-host-kernel.svg) | [绘图脚本](src/01-fig3-host-kernel.py) |
 | CPU、SIM 和 NPU 的执行路径 | [PNG](gen/01-fig4-run-paths.png) · [SVG](gen/01-fig4-run-paths.svg) | [绘图脚本](src/01-fig4-run-paths.py) |
-| SIM 指令地址与文件偏移 | [PNG](gen/01-fig5-sim-pc-elf-mapping.png) · [SVG](gen/01-fig5-sim-pc-elf-mapping.svg) | [绘图脚本](src/01-fig5-sim-pc-elf-mapping.py) |
-| 向量加的尾块 | [PNG](gen/01-fig6-vector-add-tail.png) · [SVG](gen/01-fig6-vector-add-tail.svg) | [绘图脚本](src/01-fig6-vector-add-tail.py) |
+| 向量加的尾块 | [PNG](gen/01-fig5-vector-add-tail.png) · [SVG](gen/01-fig5-vector-add-tail.svg) | [绘图脚本](src/01-fig5-vector-add-tail.py) |
 | 硬件数据流、分块与性能模型 | [存储路径](gen/02-fig6-memory-paths.png) · [矩阵分块](gen/02-fig9-output-tiling.png) · [Roofline](gen/02-fig11-cube-roofline.png) | [共用绘图代码](src/dataflow_figures.py) |
 
 ## 读图依据
 
-`01` 组的 ELF 偏移和长度取自 [NPU 构建产物](../../../lab/hello_world/report/npu-build-hello-world-analysis.md#71-比较链接前后的字节)。三种执行路径见 [Hello World 对照实验](../../../lab/hello_world/README.md)，指令地址换算见 [SIM 日志分析](../../../lab/hello_world/report/sim-build-hello-world-analysis.md#42-从指令地址换算文件偏移)。尾块图用 1000 个元素和 8 个逻辑 Block 演示边界计算。
+`01` 组的 ELF 偏移和长度取自 [NPU 构建产物](../../../lab/hello_world/report/npu-build-hello-world-analysis.md#71-比较链接前后的字节)。三种执行路径见 [Hello World 对照实验](../../../lab/hello_world/README.md)。尾块图用 1000 个元素和 8 个逻辑 Block 演示边界计算。
 
 流同步图用任务条说明依赖关系。[真机日志](../../../lab/hello_world/report/npu-build-hello-world-analysis.md#21-手动执行)记录了 Host 发射调用返回和同步成功，没有记录 Device 完成的时刻。该图按本例重绘，构图参考 `cuda_streams.png` 的任务轨道与箭头。参考图的作者、原始链接和许可尚未核实，仓库未收录原图。
 
@@ -83,7 +82,7 @@ Linux／WSL 将解释器路径换为 .local/figures-venv/bin/python。生成入�
 
 # 字体与来源
 
-`01` 组六张图使用下列字体。字体目录默认为 `.local/figure-fonts/`，可通过 `FIGURE_FONT_DIR` 指向包含下列六个文件的目录。主题会检查文件是否齐全，缺失时列出文件名并停止生成。
+`01` 组五张图使用下列字体。字体目录默认为 `.local/figure-fonts/`，可通过 `FIGURE_FONT_DIR` 指向包含下列六个文件的目录。主题会检查文件是否齐全，缺失时列出文件名并停止生成。
 
 | 字体来源 | 本地文件 |
 | --- | --- |
