@@ -58,8 +58,8 @@ def device(p):
 
 
 def main():
-    p = Page("CPU 与昇腾 NPU 的任务提交与数据传输",
-             "CPU–Ascend NPU: Kernel Launch and Data Transfer",
+    p = Page("CPU 与昇腾 NPU 之间的数据流",
+             "CPU–Ascend NPU Data Flow over PCIe",
              ratio="3:4", title_size=54, underline=True)
     host(p)
     device(p)

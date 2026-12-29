@@ -55,7 +55,7 @@ python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
 
 | 第 01 篇样图 | 宽高比 | 排版说明 |
 | --- | --- | --- |
-| [图 1 · 任务提交与数据传输](gen/mobile/01-fig1-cpu-npu-dataflow.png) · [SVG](gen/mobile/01-fig1-cpu-npu-dataflow.svg) | 3∶4 | 红色虚线从 CPU 指向 NPU，冰蓝色实线连接两侧内存。下方用两行展示 AI Core 0、1、…、N，浅蓝和浅红分别表示向量单元和矩阵单元。 |
+| [图 1 · CPU 与昇腾 NPU 之间的数据流](gen/mobile/01-fig1-cpu-npu-dataflow.png) · [SVG](gen/mobile/01-fig1-cpu-npu-dataflow.svg) | 3∶4 | 红色虚线从 CPU 指向 NPU，冰蓝色实线连接两侧内存。下方用两行展示 AI Core 0、1、…、N，浅蓝和浅红分别表示向量单元和矩阵单元。 |
 | [图 2 · 链接前后的 Device ELF](gen/mobile/01-fig2-elf-fatbin-reloc.png) · [SVG](gen/mobile/01-fig2-elf-fatbin-reloc.svg) | 3∶4 | 上下对照链接前后的文件布局。红色标签标出起始偏移，浅蓝色带连接两块等宽的 Device ELF，突出 7152 字节逐字节一致。底部展开内部结构。 |
 | [图 3 · Host 与 Device 的异步执行](gen/mobile/01-fig3-host-kernel.png) · [SVG](gen/mobile/01-fig3-host-kernel.svg) | 1∶1 | 保留横向双泳道，四个完整调用用 28 px 等宽字分两行错开排列。① 启动调用返回、② 核函数执行完成、③ 流同步成功返回与图注对应。 |
 | [图 4 · 三种执行路径](gen/mobile/01-fig4-run-paths.png) · [SVG](gen/mobile/01-fig4-run-paths.svg) | 3∶4 | CPU、SIM、NPU 构建各用一个细边框，框间留白 54 px。每组中，执行者与上方蓝色的代码区域对齐。 |
