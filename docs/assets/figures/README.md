@@ -4,6 +4,8 @@
 
 ## 主要规范
 
+下表列出默认横版的尺寸与样式，手机阅读版的尺寸见[移动端绘图规范](#移动端绘图规范)。
+
 | 项目 | 要求 |
 | --- | --- |
 | 画布 | 1920 × 1080 px，100 DPI，白色不透明背景。PNG 与 SVG 共用布局，保留完整画布。 |
@@ -18,11 +20,54 @@
 - **数据表达**　区分概念示意、模型预测与实测结果。预测用虚线，实测用点或实线。图注注明数据来源、单位、适用条件和必要限制。
 - **命名与引用**　按正文出现顺序从 `fig1` 编号，脚本名为 `两位篇次-fig序号-英文主题.py`。PNG、SVG 与脚本同名，正文引用 PNG 并在图下标注图号和图注。
 
+## 移动端绘图规范
+
+手机阅读版与横版共用图号、文件名和技术内容。横版源码和成图仍在 [src/](src/) 和 [gen/](gen/)，移动端分别放在 [src/mobile/](src/mobile/) 和 [gen/mobile/](gen/mobile/)。原始截图沿用 [screenshots/](screenshots/)。
+
+画布宽度固定为 1080 px。按信息的阅读方向选择宽高比。
+
+| 用途 | 宽高比 | PNG 与 SVG 尺寸 |
+| --- | --- | --- |
+| 默认 | 4∶5 | 1080 × 1350 px |
+| 复杂流程图 | 3∶4 | 1080 × 1440 px |
+| 简单结构图、需要两行 API 标注的双泳道时间轴 | 1∶1 | 1080 × 1080 px |
+| 时间轴、数组、矩阵 | 4∶3 | 1080 × 810 px |
+
+| 项目 | 移动端要求 |
+| --- | --- |
+| 画布与配色 | 纯白背景，左右各留至少 40 px。冰蓝色 `#00B0F0` 强调主要对象，红色 `#C00000` 突出关键依赖、执行步骤或警示。上下均不加水印。 |
+| 标题 | 第 01 篇的七张图均采用双语标题，分两行居中。中文主标题用 54 px 粗体，下方加与标题等宽的 5 px 冰蓝色下划线。英文副标题用 33 px 中等字重。 |
+| 标注与留白 | 正文 31–35 px，辅助文字 29–30 px，分组标题 36–40 px，左右留白约 64 px。图 2 的主体名称和关键数据放大到 46–48 px。正文只保留必要的英文术语、代码、文件名和单位。 |
+| 阅读顺序 | 主流程自上而下。并列路径从同一起点分叉，避免把独立步骤画成串行。箭头需落在对应对象上，保留实线、虚线与高亮的含义。 |
+| 验收 | 与横版逐项核对术语、数据、箭头和图注。按 320、390、430 px 屏宽各扣除左右 16 px 边距预览，检查可读性及相邻分组的间距。 |
+
+### 移动端生成
+
+[移动端绘图工具](src/mobile/theme.py) 共用横版字体，用 FontTools 将文字转换为 SVG 路径，再用 Node.js 的 sharp 从同一份 SVG 渲染 PNG。每次生成均保存同名 SVG 和 PNG，公众号稿引用 PNG。使用 `Page("中文标题", "English subtitle")` 默认生成 4∶5 画布，复杂流程图可指定 `ratio="3:4"`。安装[固定依赖](requirements.txt) 后，若本机没有可用的 sharp，可在仓库根目录执行 `npm install --no-save --package-lock=false --prefix docs/assets/figures sharp@0.35.6`（样板使用 Node.js 24）。
+
+```sh
+# 生成所有已提供移动端布局的插图
+python docs/assets/figures/render.py --layout mobile
+
+# 指定单张插图
+python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
+```
+
+| 第 01 篇样图 | 宽高比 | 排版说明 |
+| --- | --- | --- |
+| [图 1 · 任务提交与数据传输](gen/mobile/01-fig1-cpu-npu-dataflow.png) · [SVG](gen/mobile/01-fig1-cpu-npu-dataflow.svg) | 3∶4 | 红色虚线从 CPU 指向 NPU，冰蓝色实线连接两侧内存。下方用两行展示 AI Core 0、1、…、N，浅蓝和浅红分别表示向量单元和矩阵单元。 |
+| [图 2 · 链接前后的 Device ELF](gen/mobile/01-fig2-elf-fatbin-reloc.png) · [SVG](gen/mobile/01-fig2-elf-fatbin-reloc.svg) | 3∶4 | 上下对照链接前后的文件布局。红色标签标出起始偏移，浅蓝色带连接两块等宽的 Device ELF，突出 7152 字节逐字节一致。底部展开内部结构。 |
+| [图 3 · Host 与 Device 的异步执行](gen/mobile/01-fig3-host-kernel.png) · [SVG](gen/mobile/01-fig3-host-kernel.svg) | 1∶1 | 保留横向双泳道，四个完整调用用 28 px 等宽字分两行错开排列。① 启动调用返回、② 核函数执行完成、③ 流同步成功返回与图注对应。 |
+| [图 4 · 三种执行路径](gen/mobile/01-fig4-run-paths.png) · [SVG](gen/mobile/01-fig4-run-paths.svg) | 3∶4 | CPU、SIM、NPU 构建各用一个细边框，框间留白 54 px。每组中，执行者与上方蓝色的代码区域对齐。 |
+| [图 5 · CPU 子进程](gen/mobile/01-fig5-cpu-block-processes.png) · [SVG](gen/mobile/01-fig5-cpu-block-processes.svg) | 3∶4 | 冰蓝色标出本机函数和子进程分工，红色标出父进程调用 `waitpid()` 等待的位置。 |
+| [图 6 · SIM 仿真模型](gen/mobile/01-fig6-sim-runtime.png) · [SVG](gen/mobile/01-fig6-sim-runtime.svg) | 3∶4 | 与图 5 对齐 Host ELF 和动态库。红色突出 `NEEDED` 指向的两份仿真库和注册、发射的先后顺序。冰蓝色标出 Device ELF 和示例 Block 3。 |
+| [图 7 · 向量加法尾块与越界](gen/mobile/01-fig7-vector-add-tail.png) · [SVG](gen/mobile/01-fig7-vector-add-tail.svg) | 3∶4 | 上方用 2 × 4 布局保留全部 8 个 Block，按比例缩短尾块 Block 7；浅蓝梯形放大有效区间 `[896, 1000)`，完整保留 `x`、`y`、`z` 行、箭头、运算条及右侧 24 个越界位置 `[1000, 1024)`。 |
+
 ## 生成流程
 
 1. 在仓库根目录安装[固定依赖](requirements.txt)，按[字体与来源](#字体与来源)准备字体。
 2. 在 [src/](src/) 中编写绘图脚本，复用 [theme.py](src/theme.py) 的画布、文字、图形和导出函数。坐标与字号均以像素指定，字号按 `pt = px × 72 / DPI` 换算。
-3. 运行 `python docs/assets/figures/render.py <脚本名>`，脚本名不含目录和扩展名，可指定多个。不传参数时，[render.py](render.py) 会重新生成全部编号插图，覆盖 [gen/](gen/) 中的同名文件。
+3. 运行 `python docs/assets/figures/render.py <脚本名>`，脚本名不含目录和扩展名，可指定多个。不传参数时，[render.py](render.py) 会重新生成全部横版编号插图，覆盖 [gen/](gen/) 中的同名文件。移动端单独使用 `--layout mobile`，两种布局互不覆盖。
 4. 导出时自动检查文字是否超出画布。按正文显示尺寸复查遮挡、字号、箭头方向和图注。SVG 文字已转为路径，修改文字时应更新源码并重新导出。
 
 ## 字体与来源
