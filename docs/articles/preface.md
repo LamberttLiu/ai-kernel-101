@@ -13,7 +13,7 @@ publication_status: 已发布
 
 一个只有几行代码的“Hello World”，作为学代码的第一课，我知道怎么编译、怎么运行。可是，如果有人问我：在没有 NPU 卡的环境里，这个 Hello World 还可以运行起来吗？我了解过 CPU 孪生调试，但也仅限于知道怎么用。再进一步，这个程序在 CPU 调试过程中，模拟 NPU 的执行，从编译、构建到运行，这中间究竟发生了什么？
 
-![](figures/00-preface-01.png)
+![](../assets/figures/screenshots/00-preface-01.png)
 
 *图1 真实环境中的命令执行显示*
 
@@ -25,7 +25,7 @@ publication_status: 已发布
 
 2025 年，我开始使用 Ascend C 在昇腾 NPU 上做高性能算子开发。那时，大模型还远没有现在的智能，AI Coding 辅助编程技术也还没有成为我日常工作的一部分。遇到一个陌生的问题，主要还是靠自己翻文档、找资料。我接触到的高性能算子开发资料，大多围绕 NVIDIA GPU 和 CUDA 展开。CUDA 生态十分丰富：从官方文档、开源代码到性能优化文章，你能想到的都可以找到，甚至还有专门面向 GPU 编程的 [LeetGPU](https://leetgpu.com/challenges) 练习网站。
 
-![](figures/00-preface-02.png)
+![](../assets/figures/screenshots/00-preface-02.png)
 
 *图2 LeetGPU 官网主页*
 
@@ -71,7 +71,7 @@ publication_status: 已发布
 
 「101」也常用在大学入门课程的编号里。我借用这个名字，是希望给刚接触算子开发的人一个起点。要是读者有一天遇到一个从没写过的算子，能像我当初读《LeetCode 101》时那样，从已经做过的几个例子里找到下手的地方，这个系列也就有了它该有的用处。
 
-![](figures/00-preface-03.png)
+![](../assets/figures/screenshots/00-preface-03.png)
 
 *图3 课程体系中的 「101」*
 

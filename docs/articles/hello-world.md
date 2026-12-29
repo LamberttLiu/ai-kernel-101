@@ -6,11 +6,7 @@ aliases:
   - 从一句 Hello World 开始，拆解昇腾 NPU 的编译与执行过程
   - 没有昇腾 NPU，能跑通一个 Kernel 程序吗？
 writing_status: 初稿完成，配图已完成，待发布审核
-publication_status: 未发布
-to_do_list:
-  - 完成最后一次文字校对，精简重复表述。
-  - 检查移动端插图、公式、代码的可读性。
-  - 完成目标平台的排版、链接及隐私检查。
+publication_status: 已发布
 start_time: 2026-11-01
 last_edit_time: 2026-12-28
 description: 从无卡电脑和云端真机上相同的八行打印出发，在 AArch64 程序中找到 Device ELF，沿着 Host 的发射与同步调用，辨认 CPU、SIM 和 NPU 各自执行的代码机制。
