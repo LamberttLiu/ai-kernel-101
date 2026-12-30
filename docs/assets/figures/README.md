@@ -70,6 +70,22 @@ python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
 3. 运行 `python docs/assets/figures/render.py <脚本名>`，脚本名不含目录和扩展名，可指定多个。不传参数时，[render.py](render.py) 会重新生成全部横版编号插图，覆盖 [gen/](gen/) 中的同名文件。移动端单独使用 `--layout mobile`，两种布局互不覆盖。
 4. 导出时自动检查文字是否超出画布。按正文显示尺寸复查遮挡、字号、箭头方向和图注。SVG 文字已转为路径，修改文字时应更新源码并重新导出。
 
+## Roofline 实验配图
+
+[四轮综合实验报告](../../../lab/roofline/report/roofline.md)的五张图共用[绘图源码](src/roofline_experiment.py)。输入来自实验报告目录中的[工作集与地址对照](../../../lab/roofline/report/e1-bandwidth.csv)、[任务数扫描](../../../lab/roofline/report/e1-workers.csv)、[缓冲对照](../../../lab/roofline/report/e1-buffers.csv)和[校准与验证](../../../lab/roofline/report/round4.csv)。参考线只使用校准点，独立验证样本单独标记。图号按实验报告内的出现顺序排列。
+
+| 报告配图 | 绘图入口 | 导出 |
+| --- | --- | --- |
+| 图 1 · 工作集规模与地址复用 | [源码](src/02-fig12-address.py) | [PNG](gen/02-fig12-address.png) · [SVG](gen/02-fig12-address.svg) |
+| 图 2 · 并行度与双缓冲的收益 | [源码](src/02-fig13-parallel.py) | [PNG](gen/02-fig13-parallel.png) · [SVG](gen/02-fig13-parallel.svg) |
+| 图 3 · Copy 和单链加法的参考值 | [源码](src/02-fig14-calibrate.py) | [PNG](gen/02-fig14-calibrate.png) · [SVG](gen/02-fig14-calibrate.svg) |
+| 图 4 · FP32 向量加法的经验 Roofline | [源码](src/02-fig15-roofline.py) | [PNG](gen/02-fig15-roofline.png) · [SVG](gen/02-fig15-roofline.svg) |
+| 图 5 · 校准与独立验证的耗时偏差 | [源码](src/02-fig16-residual.py) | [PNG](gen/02-fig16-residual.png) · [SVG](gen/02-fig16-residual.svg) |
+
+```sh
+python3 docs/assets/figures/render.py 02-fig12-address 02-fig13-parallel 02-fig14-calibrate 02-fig15-roofline 02-fig16-residual
+```
+
 ## 字体与来源
 
 字体默认放在 `.local/figure-fonts/`，可用 `FIGURE_FONT_DIR` 指定其他目录。仅使用已获授权的字体，下载和生成的字体文件保留在本地。
