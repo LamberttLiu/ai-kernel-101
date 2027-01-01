@@ -72,7 +72,7 @@ python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
 
 ## Roofline 实验配图
 
-[四轮综合实验报告](../../../lab/roofline/report/roofline.md)的五张图共用[绘图源码](src/roofline_experiment.py)。输入来自实验报告目录中的[工作集与地址对照](../../../lab/roofline/report/e1-bandwidth.csv)、[任务数扫描](../../../lab/roofline/report/e1-workers.csv)、[缓冲对照](../../../lab/roofline/report/e1-buffers.csv)和[校准与验证](../../../lab/roofline/report/round4.csv)。参考线只使用校准点，独立验证样本单独标记。图号按实验报告内的出现顺序排列。
+[五轮综合实验报告](../../../lab/roofline/report/roofline.md)的图 1 至图 5共用[绘图源码](src/roofline_experiment.py)。输入来自实验报告目录中的[工作集与地址对照](../../../lab/roofline/report/e1-bandwidth.csv)、[任务数扫描](../../../lab/roofline/report/e1-workers.csv)、[缓冲对照](../../../lab/roofline/report/e1-buffers.csv)和[校准与验证](../../../lab/roofline/report/round4.csv)。参考线只使用校准点，独立验证样本单独标记。图号按实验报告内的出现顺序排列。
 
 | 报告配图 | 绘图入口 | 导出 |
 | --- | --- | --- |
@@ -85,6 +85,20 @@ python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
 ```sh
 python3 docs/assets/figures/render.py 02-fig12-address 02-fig13-parallel 02-fig14-calibrate 02-fig15-roofline 02-fig16-residual
 ```
+
+### 第五轮转折区验证图
+
+综合报告的图 6 至图 8 来自[第五轮报告](../../../lab/roofline/report/round5.md)，对比 384 MiB 输入下升序和降序的测量结果。[绘图脚本](src/roofline_round5.py)读取[测量前预测](../../../lab/roofline/report/round5-predictions.csv)、[第四轮数据](../../../lab/roofline/report/round4.csv)和[第五轮配对结果](../../../lab/roofline/report/round5.csv)。在仓库根目录单独执行。
+
+```bash
+python3 docs/assets/figures/src/roofline_round5.py lab/roofline/report/round5.csv
+```
+
+| 图号 | 内容 | 成图 |
+| --- | --- | --- |
+| 02-17 | 单链加法吞吐与经验 Roofline | [PNG](gen/02-fig17-round5-throughput.png) · [SVG](gen/02-fig17-round5-throughput.svg) |
+| 02-18 | 实测耗时与搬运、计算时间估计 | [PNG](gen/02-fig18-round5-time.png) · [SVG](gen/02-fig18-round5-time.svg) |
+| 02-19 | 耗时预测偏差与转折区峰值 | [PNG](gen/02-fig19-round5-error.png) · [SVG](gen/02-fig19-round5-error.svg) |
 
 ## 字体与来源
 

@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from plan import E1_SERIES, STAGES, Case, cases
+from plan import E1_SERIES, ROUND5, STAGES, Case, cases
+from round5 import forecast, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -92,6 +93,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("stage", choices=STAGES)
     p.add_argument("--dry-run", action="store_true", help="print the plan without importing torch")
+    p.add_argument("--order", choices=("asc", "desc"), help="round5 sweep direction")
     p.add_argument("--device", type=int, default=0)
     p.add_argument("--workers", type=int, help="default: platform AIV count")
     p.add_argument("--l2-bytes", type=int, help="verified capacity, enables E1 rotation")
@@ -102,6 +104,16 @@ def main():
     p.add_argument("--output", type=Path, help="new directory for this run")
     p.add_argument("--case", type=int, help="measure just this 1-based dry-run case")
     args = p.parse_args()
+    fifth = args.stage == ROUND5
+    if fifth:
+        if not args.order or args.case is not None:
+            p.error("round5 requires --order asc or desc and a complete sweep")
+        if (args.workers not in (None, 40) or args.device != 0 or args.reps != 50
+                or args.seed != 2026):
+            p.error("round5 fixes device 0, 40 workers, seed 2026 and 50 launches")
+        args.workers = 40
+    elif args.order:
+        p.error("--order is only supported for round5-validate")
     if (args.device < 0 or args.seed < 0 or args.reps < 1 or
             (args.workers is not None and not 1 <= args.workers <= 1024) or
             (args.l2_bytes is not None and args.l2_bytes <= 0)):
@@ -118,17 +130,24 @@ def main():
     def selected(workers):
         plan = [c for c in cases(args.stage, workers, args.l2_bytes or 0)
                 if args.series is None or args.series == c.series]
+        if args.order == "desc":
+            plan.reverse()
         if args.case is not None:
             if not 1 <= args.case <= len(plan):
                 raise ValueError(f"--case must be in [1, {len(plan)}]")
             plan = [plan[args.case-1]]
         return plan
 
+    if fifth:
+        predictions = [forecast(c) for c in selected(40)]
     if args.dry_run:
         if args.workers is None:
             p.error("specify hypothetical --workers for --dry-run")
         for i, c in enumerate(selected(args.workers), 1):
-            print(json.dumps({"case_id": args.case or i, **c.describe()}))
+            row = {"case_id": args.case or i, **c.describe()}
+            if fifth:
+                row.update(order=args.order, **predictions[i-1])
+            print(json.dumps(row))
         return
 
     now = datetime.now().astimezone()
@@ -145,6 +164,9 @@ def main():
              timer="npu_stream_event", seed=args.seed, reps=args.reps, reason=args.reason,
              series=args.series, verified_l2_bytes=args.l2_bytes, hbm_bytes=None)
         try:
+            if fifth:
+                write_csv(directory / "predictions.csv", predictions)
+                emit("forecast", order=args.order, predictions=predictions)
             library = capture(directory)
             from npu import Device
             device = Device(args.device, library)
@@ -154,8 +176,15 @@ def main():
                 raise ValueError("workers must fit the visible AIV count")
             if args.l2_bytes and args.l2_bytes != device.info["platform_l2_bytes"]:
                 raise ValueError("specified L2 capacity differs from platform query")
-            validation = "round4-validate" if args.stage.startswith("round4-") else "E4"
-            emit("holdouts", cases=[c.describe() for c in cases(validation, workers)])
+            if fifth:
+                if (device.info["soc"] != "Ascend910_9362" or device.info["aiv"] != 40
+                        or device.info["platform_l2_bytes"] != 168 * 2**20):
+                    raise ValueError("round5 platform differs from round4")
+                holdouts = selected(workers)
+            else:
+                validation = "round4-validate" if args.stage.startswith("round4-") else "E4"
+                holdouts = cases(validation, workers)
+            emit("holdouts", cases=[c.describe() for c in holdouts])
             execute(device, selected(workers), args, emit)
         except Exception as error:
             emit("failure", reason=repr(error))

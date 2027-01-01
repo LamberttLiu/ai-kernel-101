@@ -1,6 +1,8 @@
 """Host-only checks. Synthetic times below never enter the NPU result directory."""
 
+import csv
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,10 +13,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 from analyze import candidates, load, predict
 from checks import check, matrix_data, vector_data, vector_reference
-from plan import MIB, Case, cases
+from plan import MIB, ROUND5, ROUND5_R, Case, cases
+from round5 import B, P, checked_sweep, forecast, paired, summaries
 from run import execute, measure
 
 
@@ -39,6 +43,17 @@ class PlanTests(unittest.TestCase):
                 c.describe()["purpose"],
                 "validation" if c in validation else "calibration",
             )
+
+    def test_extended_copy(self):
+        output = subprocess.check_output(
+            [sys.executable, "scripts/extend_copy.py", "round4-calibrate",
+             "--workers", "40", "--dry-run"], cwd=ROOT
+        )
+        points = list(map(json.loads, output.splitlines()))
+        self.assertEqual(
+            [(p["op"], p["n"], p["workers"]) for p in points],
+            [("copy", size * MIB // 4, 40) for size in range(256, 1537, 256)],
+        )
 
     def test_rotation_pairs_9362(self):
         sweep = [c for c in cases("E1", 40, 168 * MIB) if c.series == "rotation"]
@@ -224,6 +239,104 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(predict(point, 2, None), {"memory_us": 6})
         self.assertAlmostEqual(predict(point, 2, 1)["relative_error"], 1 / 3)
         self.assertEqual(predict(point, 2, 0.1)["model_us"], 10)
+
+
+def synthetic_sweep(directory, order):
+    directory.mkdir()
+    plan = list(cases(ROUND5, 40))
+    if order == "desc":
+        plan.reverse()
+    rows = [dict(kind="run", stage=ROUND5, date=order, timer="synthetic", seed=2026,
+                 reps=50, target="test", cann="test"),
+            dict(kind="forecast", order=order, predictions=list(map(forecast, plan))),
+            dict(kind="device", index=0)]
+    for i, case in enumerate(plan, 1):
+        def add(kind, **data):
+            rows.append(dict(kind=kind, case_id=i, **data))
+        add("case", **case.describe())
+        add("check", launches=20, max_abs=0)
+        factor = {1: .9, 16: 1.3, 64: 1.5}.get(case.rounds, 1.05)
+        us = round(forecast(case)["model_us"] * factor) + (order == "desc")
+        for group in range(5):
+            add("group", group=group, total_us=50*us, launches=50)
+            add("check", group=group, max_abs=0)
+        add("timing", min_us=us, median_us=us, max_us=us)
+    rows.append(dict(kind="complete"))
+    (directory / "run.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+    (directory / "sha256.json").write_text('{"fixture":"round5"}')
+
+
+class SweepValidationTests(unittest.TestCase):
+    def test_preview(self):
+        for order in ("asc", "desc"):
+            output = subprocess.check_output([sys.executable, str(ROOT/"scripts/run.py"),
+                                              ROUND5, "--dry-run", "--order", order])
+            points = list(map(json.loads, output.splitlines()))
+            self.assertEqual([p["rounds"] for p in points],
+                             sorted(ROUND5_R, reverse=order=="desc"))
+            self.assertEqual(sum(p["role"]=="new" for p in points), 11)
+            for p in points:
+                self.assertEqual((p["purpose"],p["n"],p["workers"],p["tile"],p["buffers"],
+                                  p["slots"],p["chains"]), ("validation",100663296,40,2048,1,1,1))
+                self.assertEqual(p["dominant"], "memory" if p["rounds"]<=14 else "compute")
+                self.assertAlmostEqual(p["model_gflop_s"],min(B*p["intensity"],P))
+                self.assertAlmostEqual(p["serial_us"],p["memory_us"]+p["compute_us"])
+        self.assertEqual((B,P),(975.3445802759975,1211.1786049178186))
+
+    def test_published_predictions(self):
+        with (ROOT/"report/round5-predictions.csv").open() as source:
+            published = list(csv.DictReader(source))
+        self.assertEqual(published, [{k:str(v) for k,v in forecast(c).items()}
+                                     for c in cases(ROUND5,40)])
+
+    def test_pairing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sweeps = []
+            for order in ("asc","desc"):
+                d = Path(temp)/order
+                synthetic_sweep(d,order)
+                points = load(d)[2]
+                sweeps.append(checked_sweep(d,points,order))
+                for invalid in (points[:-1], points[::-1], [points[0]]+points[:-1],
+                                [dict(points[0],tile=1024)]+points[1:]):
+                    with self.assertRaises(ValueError):
+                        checked_sweep(d,invalid,order)
+            points = paired(*sweeps)
+            self.assertEqual(len(points),26)
+            for a,b in zip(points[::2],points[1::2]):
+                self.assertEqual(a["rounds"],b["rounds"])
+                self.assertEqual(a["case_id"]+b["case_id"],14)
+                self.assertEqual(b["median_us"]-a["median_us"],1)
+                self.assertEqual(a["vs_round4_pct"]!="",a["role"]=="control")
+            for s in summaries(points):
+                if s["kind"]=="peak":
+                    self.assertEqual(s["rounds"],16 if s["scope"]=="new" else 64)
+                else:
+                    self.assertTrue(s["local_rise"])
+
+    def test_invalid_run_options(self):
+        for args in ([], ["--order","asc","--workers","20"],
+                     ["--order","desc","--case","2"], ["--order","asc","--seed","1"]):
+            proc = subprocess.run([sys.executable, str(ROOT/"scripts/run.py"),
+                                   ROUND5, "--dry-run", *args], capture_output=True)
+            self.assertEqual(proc.returncode, 2)
+
+    def test_reject_modified_forecast_and_failed_check(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)/"asc"
+            synthetic_sweep(directory, "asc")
+            path = directory/"run.jsonl"
+            original = path.read_text()
+            points = load(directory)[2]
+            for mutation in ("forecast", "check"):
+                rows = list(map(json.loads, original.splitlines()))
+                if mutation == "forecast":
+                    rows[1]["predictions"][0]["bandwidth_gb_s"] = 975.34
+                else:
+                    next(r for r in rows if r["kind"] == "check")["max_abs"] = 1
+                path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+                with self.assertRaises(ValueError):
+                    checked_sweep(directory, points, "asc")
 
 
 if __name__ == "__main__":

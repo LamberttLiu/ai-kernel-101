@@ -6,6 +6,9 @@ import math
 from pathlib import Path
 from statistics import median
 
+from plan import ROUND5
+from round5 import checked_sweep, paired, summaries, write_csv
+
 
 def load(directory):
     rows = [
@@ -89,6 +92,7 @@ def main():
     p.add_argument("--bandwidth", type=float, help="frozen Copy GB/s")
     p.add_argument("--add", type=float, help="frozen Add GFLOP/s")
     p.add_argument("--gemm", type=float, help="frozen GEMM GFLOP/s")
+    p.add_argument("--csv", type=Path, help="new CSV for paired round5 results")
     args = p.parse_args()
     for value in (args.bandwidth, args.add, args.gemm):
         if value is not None and not (math.isfinite(value) and value > 0):
@@ -96,6 +100,12 @@ def main():
     if not args.bandwidth and (args.add or args.gemm):
         p.error("specify --bandwidth with a compute reference")
     date, env, points = load(args.run)
+    with (args.run / "run.jsonl").open() as source:
+        fifth = json.loads(next(source)).get("stage") == ROUND5
+    if fifth and (not args.repeat or any((args.bandwidth, args.add, args.gemm))):
+        p.error("round5 requires ascending run --repeat descending run and frozen references")
+    if args.csv and not fifth:
+        p.error("--csv is only supported for round5")
     if args.repeat:
         other_date, other_env, other = load(args.repeat)
         if (
@@ -105,6 +115,19 @@ def main():
             != (args.repeat / "sha256.json").read_bytes()
         ):
             p.error("expected independent runs in matching environments and builds")
+        if fifth:
+            try:
+                rows = paired(checked_sweep(args.run, points, "asc"),
+                              checked_sweep(args.repeat, other, "desc"))
+            except ValueError as error:
+                p.error(str(error))
+            if args.csv:
+                write_csv(args.csv, rows)
+            for summary in summaries(rows):
+                print(json.dumps(summary))
+            for row in rows:
+                print(json.dumps(dict(kind="measurement", **row)))
+            return
         for a, b in zip(points, other):
             if any(
                 a.get(k) != b.get(k)

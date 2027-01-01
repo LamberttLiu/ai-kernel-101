@@ -5,6 +5,8 @@ from math import ceil
 
 MIB = 1 << 20
 OPS = ("copy", "add", "triad", "affine")
+ROUND5 = "round5-validate"
+ROUND5_R = (1, 4, 8, 12, 14, 15, 16, 20, 24, 32, 64, 128, 256)
 STAGES = (
     "E0",
     "E1",
@@ -14,6 +16,7 @@ STAGES = (
     "smoke",
     "round4-calibrate",
     "round4-validate",
+    ROUND5,
     "all",
 )
 SERIES = {
@@ -124,6 +127,11 @@ def cases(stage, workers, l2_bytes=0):
             yield Case("repeat", "add", 256 * MIB // 4, workers, rounds=r)
     elif stage == "round4-validate":
         for r in (1, 64):
+            yield Case("holdout", "add", 384 * MIB // 4, workers, rounds=r)
+    elif stage == ROUND5:
+        if workers != 40:
+            raise ValueError("round5 requires 40 workers")
+        for r in ROUND5_R:
             yield Case("holdout", "add", 384 * MIB // 4, workers, rounds=r)
     elif stage == "E1":
         for op in ("copy", "add", "triad"):
