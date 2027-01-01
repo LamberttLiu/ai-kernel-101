@@ -1,21 +1,25 @@
 ---
 experiment_time: 2026-12-30
-last_edit_time: 2026-12-30
+last_edit_time: 2027-01-01
 description: 在 Ascend910_9362 逻辑设备 0 上对照事件计时与 msprof 任务记录，独立运行两次 FP32 Copy 和 Add 初测。
 conclusion: 两次扫描的 9 个配置均通过逐位校验，耗时中位数最大相对变化为 1.32%。小任务的事件时间包含明显的任务间隔，Copy 带宽与单链加法吞吐均未达到连续三点的稳定性判据。
 ---
 
 # 第一轮　FP32 Copy 和 Add 的计时核查与复测
 
+[五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
+
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
 先用 1 MiB Copy 核对一次调用在设备时间线上的范围，再用两次独立的 `smoke` 检查同一配置的耗时能否复现。最需要区分的两个量是整组调用折算的单次时间和单个设备任务的执行时间。
 
 ## 环境与代码
 
-在 CANN Lab 的 aarch64 主机上进入 `/mnt/workspace/ai-kernel-101/lab/roofline`，使用已加载 CANN 9.1.0 的登录 Shell。设备查询与[上板环境核查](environment.md)一致。PyTorch 可见两个逻辑设备，本次只用设备 0。实际 SoC 为 `Ascend910_9362`，编译目标为 `dav-2201`，Release 构建。该设备有 40 个 AIV、20 个 AIC、168 MiB L2，每核可用 UB 为 196352 字节。
+在 CANN Lab 的 aarch64 主机上进入 `/mnt/workspace/ai-kernel-101/lab/roofline`，使用已加载 CANN 9.1.0 的登录 Shell。设备查询与[上板环境核查](environment.md)一致。PyTorch 可见两个逻辑设备，本次只用逻辑设备 0。实际 SoC 为 `Ascend910_9362`，编译目标为 `dav-2201`，Release 构建。该设备有 40 个 AIV、20 个 AIC、168 MiB L2，每核可用 UB 为 196352 字节。
 
 两次扫描启动前，`npu-smi info` 均显示 NPU 2 健康，未列出运行进程。快照不能证明全程独占。频率和固件版本未确认。日志记录了 LD_PRELOAD、ATB 库文件属主和内存分配填充警告，四个进程均写入完成标记。
 
-云端 Git HEAD 为 `0367e63`，实验文件来自工作区。同步[扫描计划](../scripts/plan.py)后，12 项 CPU 测试通过。四次运行的源码和构建指纹一致。[内核](../src/kernels.cpp)、[运行脚本](../scripts/run.py)和共享库的 SHA256 前 12 位分别为 `3972e203c498`、`c7bc8bd34284` 和 `44e15e6d1fab`。
+云端 Git HEAD 为 `0367e63`，实验文件来自工作区。同步[扫描计划](../scripts/plan.py)后，当时的 12 项 CPU 测试通过。四次运行的源码和构建指纹一致。[内核](../src/kernels.cpp)、[运行脚本](../scripts/run.py)和共享库的 SHA256 前 12 位分别为 `3972e203c498`、`c7bc8bd34284` 和 `44e15e6d1fab`。
 
 ## E0　事件计时覆盖了哪些时间
 
@@ -23,10 +27,10 @@ conclusion: 两次扫描的 9 个配置均通过逐位校验，耗时中位数�
 
 ```bash
 base=results/2026-12-30/round1
-python3 scripts/run.py E0 --device 0 --output "$base/e0"
+python3 scripts/run.py round1-timing --output "$base/e0"
 python3 scripts/analyze.py "$base/e0"
 msprof --output="$base/profile" \
-  --application="python3 scripts/run.py E0 --device 0 --output $base/profile/events"
+  --application="python3 scripts/run.py round1-timing --output $base/profile/events"
 ```
 
 输入为 262144 个 FP32 元素。40 个任务按 Tile 循环分配 128 块，每块 2048 个元素。使用单缓冲、固定地址。[计时脚本](../scripts/npu.py)关闭任务队列，在同一 Stream 上用事件包围 50 次调用。每组结束后同步，组时间除以 50。主机准备输入、回传和逐位检查位于计时区间外。
@@ -53,7 +57,7 @@ msprof --output="$base/profile" \
 
 ```bash
 for run in first repeat; do
-  python3 scripts/run.py smoke --device 0 --output "$base/$run"
+  python3 scripts/run.py round1-smoke --output "$base/$run"
   python3 scripts/analyze.py "$base/$run" > "$base/$run.jsonl"
 done
 python3 scripts/analyze.py "$base/first" --repeat "$base/repeat" > "$base/comparison.jsonl"
@@ -87,7 +91,7 @@ Copy 读写各一次，按 $8N/T$ 计算有效带宽。这里统计逻辑字节�
 | 256 | 512 | 929.64 | 934.88 |
 | 512 | 1024 | 939.45 | 947.82 |
 
-64 MiB 输入对应 128 MiB 工作集，小于 168 MiB L2。它在两次扫描中都更快，但仅凭容量关系不能确认缓存命中。三个点的极差除以中位数分别为 10.14% 和 8.09%。超过 L2 的两个点数目不足，第二轮需要在相同规模下对照固定与轮换地址。
+64 MiB 输入对应 128 MiB 工作集，小于 168 MiB L2。它在两次扫描中都更快，但仅凭容量关系不能确认缓存命中。三个点的极差除以中位数分别为 10.14% 和 8.09%。超过 L2 的两个点数目不足，[第二轮](round2.md)在相同输入规模下对照了固定地址与轮换地址。
 
 ### 片上重复加法
 
@@ -104,9 +108,11 @@ $R=1$ 的时间接近同规模 Copy，E0 显示这类短调用需要留意任务
 
 ## 实验结论
 
-同一配置两次测量的耗时中位数最大变化为 1.32%，出现在 64 MiB Copy。跨配置检查时，[分析脚本](../scripts/analyze.py)没有找到满足连续三点 5% 判据的窗口。两次测量的重复性与扫描曲线是否趋稳是两个不同问题。
+两次单独的 E0 核查各有 1 条计时和 7 次检查，加上两次 `smoke`，本轮共 20 条正式计时、132 次检查，4 个进程均写入 `complete`。
 
-预留的 96 MiB Add 实测为 290.3620 和 289.5576 µs。当前没有冻结带宽和加法吞吐参考值，暂不计算预测偏差。第二轮先检查地址复用与读写模式，第四轮另用 256 MiB 输入校准加法吞吐。
+两次 `smoke` 中，同一配置的耗时中位数最大变化为 1.32%，出现在 64 MiB Copy。跨配置检查时，[分析脚本](../scripts/analyze.py)没有找到满足连续三点 5% 判据的窗口。两次测量的重复性与扫描曲线是否趋稳是两个不同问题。
+
+预留的 96 MiB Add 实测为 290.3620 和 289.5576 µs。第一轮尚未冻结参考值，96 MiB 样本只记录实测时间。[第四轮](round4.md)用 256 MiB 输入校准加法吞吐，[第四轮和第五轮的验证](roofline.md)均使用单输入 384 MiB。
 
 ## 文件位置
 

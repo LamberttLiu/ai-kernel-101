@@ -1,219 +1,172 @@
 # Ascend910_9362 上的 FP32 向量加 Roofline 实验
 
-[四轮综合实验报告](report/roofline.md)汇总了性能曲线、经验 Roofline 和[耗时偏差](report/deviation.csv)。两个独立验证样本的最大绝对相对偏差为 8.02%。回看校准曲线，转折点附近的实测耗时比预测长约 39%。
+**已结题。** [五轮综合实验报告](report/roofline.md)汇总 210 条正式计时、1050 组时间、1352 次检查和 8 张图。五轮均使用 CANN Lab 中的 Ascend910_9362 逻辑设备 0，使用 CANN 9.1.0 和 `dav-2201` 编译目标。
 
-本实验在 CANN Lab 的 `Ascend910_9362` 逻辑设备 0 上测量 FP32 向量加。已完成[上板环境核查](report/environment.md)、[第一轮计时核查](report/first-round.md)、[第二轮带宽对照](report/e1-bandwidth.md)、[第三轮并行度与缓冲对照](report/e1-workers.md)和[第四轮校准与验证](report/round4.md)。固定单缓冲时，384 MiB 普通 Add 比预测快 7.24% 至 8.02%，重复 64 次比预测慢 6.76% 至 6.77%。
-
-对长度为 $N$ 的 FP32 向量加，完成 $N$ 次加法至少需要读两个向量、写一个向量。若只计这三次访问，每个元素对应 12 字节。能否先独立测量搬运和计算速度，再预测一次向量加需要多长时间？把输入留在片上反复计算，吞吐又会在何处趋于稳定？
-
-当前设备提供 20 个 AIC、40 个 AIV 和 168 MiB L2，每核可用 UB 为 196352 字节。四轮实验使用 CANN 9.1.0 和 `dav-2201` 编译目标，带宽与吞吐参考值均由本次实验独立测得后确定。
+用 Copy 带宽和长链加法吞吐估算向量加耗时，第四轮两个独立验证配置的最大绝对相对偏差为 8.02%。第五轮在交点附近增加采样后，升序和降序都在 $R=15$ 测得最大偏差，实测耗时比预测长 **42.54% / 42.27%**。$R$ 表示每个元素在片上执行的加法次数。
 
 ## 实验路线
 
-四轮按执行顺序组织。E0 至 E4 表示研究问题，同一轮可覆盖多个问题。每个正式扫描子集独立运行两次。
+五轮共用[向量内核](src/kernels.cpp)、[运行入口](scripts/run.py)和[分析入口](scripts/analyze.py)。下表按执行顺序列出各轮记录。分轮报告保留测量时的归档路径，命令按当前入口展示。复跑请使用本文的新目录。配置数按单次扫描计，各子集独立运行两次。第一轮的两次独立 E0 核查分别使用普通计时和 msprof 采集。第四轮的两个验证配置在第五轮作为同期对照复测。
 
-| 轮次 | 执行入口 | 配置数（单次） | 要判断的问题 |
+| 轮次与报告 | 主要对照 | 单次配置数 | 数据 |
 | --- | --- | ---: | --- |
-| 第一轮 | E0、`smoke` | 单独核查 1 个，随后 9 个（含 E0） | 输出是否正确，事件时间能否代表设备执行时间？ |
-| 第二轮 | E1 的 `rotation`、`size` | 18 + 18 | 地址复用、工作集大小和读写比例如何影响有效带宽？ |
-| 第三轮 | E1 的 `workers`、`buffers` | 21 + 6 | 多少任务能使带宽趋稳，双缓冲能否改善耗时？ |
-| 第四轮 | `round4-calibrate`、`round4-validate` | 11 + 6（扩展）+ 2 | E1 和 E2 测得的参考值能否预测 E4 的独立样本？ |
+| [第一轮](report/round1.md) | E0 事件计时、设备任务时间与 smoke 校验 | 1 + 9 | [时间线与结果摘录](report/round1.md) |
+| [第二轮](report/round2.md) | 固定和轮换地址、工作集规模 | 18 + 18 | [带宽](data/round2-bandwidth.csv) |
+| [第三轮](report/round3.md) | 逻辑任务数、单缓冲和双缓冲 | 21 + 6 | [并行度](data/round3-workers.csv)、[缓冲](data/round3-buffers.csv) |
+| [第四轮](report/round4.md) | 初始校准、Copy 补测、冻结参考值后独立验证 | 11 + 6 + 2 | [测量](data/round4.csv)、[偏差](data/round4-deviation.csv) |
+| [第五轮](report/round5.md) | 384 MiB 升序和降序，11 个新点和 2 个同期对照 | 13 | [预测](data/round5-predictions.csv)、[配对结果](data/round5.csv) |
 
-完整 Tile 扫描、独立累加链、乘加和 E3 Cube GEMM 留作扩展。通用 E1–E4 和 `all` 用于扩展扫描，第四轮使用专用入口。
+## 目录与离线复核
 
-## 第一轮　核查计时与正确性
+- [src/](src/) 保存 Ascend C 内核和 CMake 配置。
+- [scripts/](scripts/) 中，[plan.py](scripts/plan.py) 定义五轮配置，[run.py](scripts/run.py) 构建并执行，[npu.py](scripts/npu.py) 管理设备和计时，[checks.py](scripts/checks.py) 生成输入和校验结果，[model.py](scripts/model.py) 定义冻结参数和 Roofline 公式，[analyze.py](scripts/analyze.py) 负责日志分析与数据复算。
+- [tests/test_roofline.py](tests/test_roofline.py) 集中运行 CPU 测试，检查配置、参考计算、计时统计、冻结预测和升降序配对。合成计时只用于 CPU 测试。
+- [data/](data/) 保存公开的测量摘要、冻结预测和偏差数据。[分析入口](scripts/analyze.py)从第四轮测量摘要生成 `round4-deviation.csv`。
+- [report/](report/) 保存环境核查、[五轮综合报告](report/roofline.md)和按轮次编号的分轮报告。第一轮的计时与采集结果直接列在[第一轮报告](report/round1.md)中。
+- `results/` 保存本地原始记录。前四轮位于 `2026-12-30/round1/` 至 `round4/`，第五轮位于 `2027-01-01/round5-1055/`。这些目录不随仓库分发。
 
-以下命令在 `lab/roofline/` 或板端对应的源码目录下执行。[扫描计划](scripts/plan.py)只依赖 Python 标准库，预览中的 40 对应逻辑设备 0 可见的 AIV 数量。CPU 测试需要 NumPy，使用合成计时检查统计流程。
+以下命令从 `lab/roofline/` 执行。运行入口以轮次和子集命名。原始日志中 `E0` 和 `smoke` 对应第一轮，`E1` 的四个子集分属第二、三轮。第四轮补测原来与初次校准共用阶段名，现独立命名为 `round4-copy-extended`。分析入口可以直接读取原始日志。
+
+| 轮次 | `python3 scripts/run.py` 后的子命令 | 每组调用次数 |
+| --- | --- | ---: |
+| 第一轮 | `round1-timing`、`round1-smoke` | 50 |
+| 第二轮 | `round2-rotation`、`round2-size` | 84 |
+| 第三轮 | `round3-workers`、`round3-buffers` | 50 |
+| 第四轮 | `round4-calibrate`、`round4-copy-extended`、`round4-validate` | 50 |
+| 第五轮 | `round5-validate --order asc`、`round5-validate --order desc` | 50 |
+
+CPU 测试需要 Python 和 NumPy。预览加 `--dry-run`，只打印配置，不加载 NPU 运行时。
 
 ```bash
-python3 scripts/run.py smoke --dry-run --workers 40
 python3 -m unittest discover -s tests -v
+python3 scripts/run.py round1-smoke --dry-run
+out=$(mktemp -d)
+python3 scripts/analyze.py --deviation --csv "$out/round4-deviation.csv"
+cmp "$out/round4-deviation.csv" data/round4-deviation.csv
+python3 scripts/analyze.py --check-predictions
+python3 scripts/run.py round5-validate --order asc --dry-run
+python3 scripts/run.py round5-validate --order desc --dry-run
 ```
 
-真机需要加载目标主机上的 CANN 环境，并安装配套的 PyTorch、torch-npu、NumPy 和 CMake。[运行入口](scripts/run.py)会调用 [CMake](src/CMakeLists.txt) 构建 Release 共享库，再用 [NPU 端调用与计时脚本](scripts/npu.py) 查询平台。当前编译目标为 `dav-2201`，平台不匹配时停止。在当前实例中执行以下准备命令。
+从公开 CSV 复算偏差和重绘全部八张图，见[综合报告的复核步骤](report/roofline.md#复核与文件位置)。无需上板或下载原始日志。
+
+`--check-predictions` 只核对公开预测表。`--deviation` 从 `data/round4.csv` 复算偏差。第四轮偏差复算和第五轮配对分析的 `--csv` 都要求使用新的输出文件。复算和配对分析保留历史数值精度，不用验证结果重新拟合参数。
+
+## 上板复现准备
+
+在装有配套 PyTorch、torch-npu、NumPy、CMake 和 msprof 的 aarch64 主机上执行。以下 Bash 命令在同一 Shell 中按顺序运行，使用新目录，避免覆盖历史数据。先核对[五轮实验环境与设备编号](report/environment.md)。板卡查询使用当次 `npu-smi info` 显示的管理编号，运行脚本使用逻辑设备 0。
 
 ```bash
 source ~/Ascend/cann-9.1.0/set_env.sh
+set -e
+npu-smi info
 cmake -S src -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --verbose
-# 仅查询逻辑设备 0，加载共享库，不启动实验内核
 python3 scripts/npu.py
+base="results/$(date +%F)/replay-$(date +%H%M%S)"
 ```
 
-先单独运行 E0。每次启动都创建新目录，默认位置为 `results/<日期>/<时分秒-微秒>/`。指定 `--output` 时也要求目录尚未创建。下面用独立目录保存同一配置的事件测量和 msprof 复核。
+本次设备查询返回 40 个 AIV、20 个 AIC、168 MiB L2、每核可用 UB 196352 字节。复跑前核对设备资源、可用内存和共享负载。运行入口会自动构建 Release 共享库。每个输出目录必须尚未创建。
+
+## 第一轮　核查计时与正确性
 
 ```bash
-base="results/$(date +%F)/$(date +%H%M%S)"
-python3 scripts/run.py E0 --device 0 --output "$base-e0"
-python3 scripts/analyze.py "$base-e0"
-msprof --output="$base-profile" \
-  --application="python3 scripts/run.py E0 --device 0 --output $base-profile/events"
+python3 scripts/run.py round1-timing --output "$base/e0"
+python3 scripts/analyze.py "$base/e0"
+msprof --output="$base/profile" \
+  --application="python3 scripts/run.py round1-timing --output $base/profile/events"
 ```
 
-按下文 E0 核实可见设备、容量、共享负载和计时边界。默认 E0 的 `copy_tiles` 启动顺序为 1 次尾块检查、20 次预热、5 组各 50 次正式调用。按任务名、Stream 和顺序核对，排除框架初始化、填充与校验任务。若设备任务与调用无法一一对应，先保留原始记录。确认条件后再跑首轮。
-
-首轮固定 40 个任务、每块 2048 个 FP32 元素、单缓冲和固定地址。三个 Copy 工作集分别为 128、512、1024 MiB，最小点低于 168 MiB 的 L2 容量。该点用于观察缓存影响，不能直接把三个点合并为大工作集参考。两次独立运行只检查流程和候选平台，未取得稳定参考时，预留 Add 仅报告实测耗时。正式 E1 传入 `--l2-bytes 176160768`，轮换工作集至少为 672 MiB。
+按[第一轮时间线](report/round1.md)核对同一 Stream 中的 `copy_tiles`。排除一次短向量检查和 20 次预热，核对五组共 250 次正式调用。采集会改变任务间隔，后续扫描统一使用未开启 msprof 的事件时间。
 
 ```bash
-python3 scripts/run.py smoke --device 0 --output "$base-first"
-python3 scripts/run.py smoke --device 0 --output "$base-repeat"
-python3 scripts/analyze.py "$base-first" --repeat "$base-repeat"
+for run in first repeat; do
+  python3 scripts/run.py round1-smoke --output "$base/smoke-$run"
+done
+python3 scripts/analyze.py "$base/smoke-first" --repeat "$base/smoke-repeat"
 ```
 
-`smoke` 依次执行 E0、单输入 64/256/512 MiB 的 Copy、单输入 1 MiB 且 $R=1,128,256,512$ 的加法、预留的 96 MiB Add。最大 Copy 仅设备输入输出就需 1 GiB，另须预留框架与主机校验空间。首轮用于检查流程，判断平台区还需完整扫描。
-
-- 用 `E1`、`E2`、`E3`、`E4` 分阶段运行。默认向量任务数取平台返回的 AIV 数，`--workers` 可下调。仅在传入核实过的 `--l2-bytes` 时加入 E1 轮换对照。每组按槽位循环，槽数超过组内次数时自动增加次数以覆盖全部地址。手动调整 `--reps` 时用 `--reason` 记录原因。
-- 单点复核时先用 `--dry-run` 列出 `case_id`，再用相同的阶段、任务数和 L2 参数加 `--case` 选取编号。可将上面的 msprof 示例替换为该配置。预览不分配张量。
-- [分析脚本](scripts/analyze.py)只读取完整运行。用 `--repeat` 比较同一环境、构建及计划下两次独立运行的规模、重复次数和矩阵扫描，输出满足下文判据的三点窗口及两次中位数。仍需核对两次平台高度、工作集与缓存范围。脚本不自动选择参考线。
-- 冻结参考值后，用 `python3 scripts/analyze.py "$base-first" --bandwidth "$B" --add "$P"` 检查预留 Add。环境变量 `B` 和 `P` 分别填入 Copy 的 GB/s 和加法的 GFLOP/s。E4 可另传 `--gemm`（GFLOP/s）。Triad 只列带宽项。没有参考值时省略这些参数，保留实测点。
-
-### 核对实现和记录
-
-[向量内核](src/kernels.cpp)按 Tile 循环分派任务，单链尾块按 8 个 FP32 对齐，四链按 32 个对齐。104 元素用例只有一个任务有数据。每条路径先做带输出保护区的短向量检查。E1 Add 与 E2 的 $R=1$ 共用同一分支和[逐位参考](scripts/checks.py)。输入为 $1/256$ 的整数倍。Triad 取 $\alpha=1/2$。片上乘加按 `Muls` 和 `Adds` 分开实现，$a=1023/1024$、$b=1/1024$，采用 FP64 闭式参考，初始绝对容差为 $2\times10^{-6}$，相对容差为零。最终指令路径仍需在目标构建上确认。
-
-[GEMM 库调用](scripts/library_matmul.py)使用 `aclnnMm`、`cubeMathType=-1` 和连续 ND 张量。先全量检查边长 128 的矩阵，包含输出 2049 的精度探针。扫描输入为 $1/16$ 的整数倍，范围为 $[-1,1]$，点积整数分子绝对值上界为 $8192\times256$，可用 FP32 精确表示，故与 FP64 参考按零容差比较。边长超过 256 时抽查固定行列的笛卡尔积，仍对全输出检查有限性。累计精度和库内任务分解另行核实。
-
-运行目录中的 `environment.txt`、`build.log`、`sha256.json` 分别记录环境与 Git 状态、构建命令与输出、源码和库指纹。`run.jsonl` 按 `case_id` 关联配置、校验范围、每组时间和汇总。负编号为计时前的小样本检查。每组结束后的校验兼作下一组开始前的校验。出错时保留已有行及失败原因，停止本次扫描。手工补记固件、频率、设备归属和干扰情况，无法核实的项目记为未知。
+`smoke` 包含 E0、单输入 64/256/512 MiB 的 Copy、单输入 1 MiB 且 $R=1,128,256,512$ 的 Add 和预留的 96 MiB Add。首轮只核查流程，不冻结参考值。
 
 ## 第二轮　对照地址复用与工作集规模
 
-[第二轮报告](report/e1-bandwidth.md)和[测量摘要](report/e1-bandwidth.csv)记录了两组独立复测。先用 `--series rotation` 做固定地址和轮换地址的成对比较，再用 `--series size` 做三种算子的固定地址规模扫描。每个子集的 `case_id` 从 1 开始。预览命令如下，正式测量时移除 `--dry-run`，每个子集独立执行两次。
+先比较固定地址与轮换地址，再扫描 Copy、Add 和 Triad 的固定地址工作集。轮换组数为 $S=\max(2,\lceil4L_2/Q\rceil)$，$Q$ 为一次调用的逻辑字节量。目标工作集至少为 672 MiB。地址对照预热 24 次，规模扫描预热 20 次。每组 84 次，覆盖 21、14、6、4、2 组地址的整数个轮换周期。
 
 ```bash
 for series in rotation size; do
-  python3 scripts/run.py E1 --series "$series" --dry-run --workers 40 \
-    --l2-bytes 176160768 --reps 84 --reason full-rotation-cycles
+  for run in first repeat; do
+    python3 scripts/run.py "round2-$series" --output "$base/$series-$run"
+  done
+  python3 scripts/analyze.py "$base/$series-first" --repeat "$base/$series-repeat"
 done
 ```
-
-地址对照的单输入取 16、64、256 MiB，分别覆盖小工作集、首轮的 64 MiB 对照点和工作集已超过 L2 的对照。每次只访问一组地址。设单次逻辑字节量为 $Q$，轮换组数取 $S=\max(2,\lceil 4L_2/Q\rceil)$，其中 $L_2$ 为 L2 容量（字节）。同一地址每隔 $S$ 次调用复用，合计工作集为 $SQ$。所有组独立分配，种子为 2026 加组号，固定地址与第 0 组输入一致。
-
-轮换对照统一预热 24 次，覆盖本轮最多的 21 组地址，规模扫描预热 20 次。两项均测 5 组，每组执行 84 次，以便覆盖 21、14、6、4、2 组地址的整数个周期。带宽分子仍按单次调用的逻辑字节量计算。对照时同时记录工作集和耗时，同样的输入长度下，Add 和 Triad 比 Copy 多读一个向量。
 
 ## 第三轮　扫描并行度与缓冲方式
 
-固定单输入 256 MiB，每块 2048 个 FP32 元素，单缓冲，地址固定。按每个算子分别扫描 1、2、4、8、16、20、40 个逻辑任务，额外在 40 个任务下比较单、双缓冲。下列命令只预览计划。实际运行时去掉 `--dry-run`，恢复默认的预热 20 次、5 组各 50 次。
+单输入 256 MiB，Tile 2048，地址固定。单缓冲扫描 1、2、4、8、16、20、40 个逻辑任务，再固定 40 个任务比较单缓冲和双缓冲。
 
 ```bash
 for series in workers buffers; do
-  python3 scripts/run.py E1 --series "$series" --dry-run --workers 40 --l2-bytes 176160768
+  for run in first repeat; do
+    python3 scripts/run.py "round3-$series" --output "$base/$series-$run"
+  done
+  python3 scripts/analyze.py "$base/$series-first" --repeat "$base/$series-repeat"
 done
 ```
 
-[第三轮报告](report/e1-workers.md)分别比较[任务数增加时的带宽和耗时](report/e1-workers.csv)及[40 个任务下的两种缓冲方式](report/e1-buffers.csv)。单凭耗时差异无法确认搬入和搬出的重叠程度，需要结合流水线采集结果。固定输入长度时 Copy 的读写工作集为 512 MiB，Add 和 Triad 为 768 MiB。跨算子比较带宽时需同时核对这个流量差异。
+## 第四轮　校准、补测与独立验证
 
-## 第四轮　验证向量加耗时预测
-
-[第四轮报告](report/round4.md)和[测量摘要](report/round4.csv)记录了初始校准、扩展扫描及独立验证。本轮只检验单条 FP32 加法路径。为与前三轮主测保持一致，固定 40 个任务、每块 2048 个元素、单缓冲、固定地址和单条累加链。预先约定下列 13 个配置，按表中顺序先校准再验证。容量均指单个输入。
-
-| 环节        | 配置                                    | 要回答的问题                                                            |
-| ----------- | --------------------------------------- | ----------------------------------------------------------------------- |
-| E1 带宽校准 | Copy 取 256、512、768 MiB               | 检查三个大工作集的有效带宽能否形成可复现的平台。  |
-| E2 加法校准 | 256 MiB，$R=1,8,16,32,64,128,256,512$ | 数据搬入后只在 UB 中重复加法，观察从搬运受限到吞吐趋稳的过程。          |
-| E4 独立检验 | 384 MiB，$R=1,64$                     | 分别检验普通 Add 和片上重复加法。先记录模型预测及主导项，再测量验证集。 |
-
-初始 Copy 三点的相对极差为 5.22% 和 5.05%，均未通过判据。验证前另做两次扩展扫描，单输入从 256 MiB 到 1536 MiB，步长 256 MiB。只在扩展扫描内选择可复现的 Copy 平台，保留初始加法校准结果。冻结的带宽和加法吞吐分别为 975.34 GB/s 和 1211.18 GFLOP/s。复跑扩展扫描的入口和命令见[第四轮报告](report/round4.md#扩展-copy-校准)。
-
-首轮 1 MiB 样本可能受到提交间隙影响，单独报告。本轮 256 MiB 单输入使 Add 工作集达到 768 MiB。预留的两个 384 MiB 样本不参与校准。下面的命令仅预览配置。
+固定 40 个任务、Tile 2048、单缓冲、固定地址和 FP32 单链。先校准 256、512、768 MiB 的 Copy 和 256 MiB 的重复加法。原始 Copy 三点的相对极差为 5.22% / 5.05%，均超出 5% 判据，因此保留验证集，使用[补测配置](scripts/plan.py)重新扫描 256 至 1536 MiB，步长 256 MiB。
 
 ```bash
-python3 scripts/run.py round4-calibrate --dry-run --workers 40
-python3 scripts/run.py round4-validate --dry-run --workers 40
+for run in first repeat; do
+  python3 scripts/run.py round4-calibrate --output "$base/calibrate-$run"
+done
+python3 scripts/analyze.py "$base/calibrate-first" --repeat "$base/calibrate-repeat"
+for run in first repeat; do
+  python3 scripts/run.py round4-copy-extended --output "$base/extended-$run"
+done
+python3 scripts/analyze.py "$base/extended-first" --repeat "$base/extended-repeat"
 ```
 
-正式测量时去掉两条命令的 `--dry-run`。先独立运行两次校准，用 `analyze.py <校准目录> --repeat <复测目录>` 核对候选平台。记录参考值、预测时间和主导项后，再单独执行验证命令。两组编号各从 1 开始。加法的运算量为 $NR$，逻辑流量为 $12N$，因此预测时间为 $\max(NR/P_{\rm add},12N/B_{\rm ref})$。用验证目录运行 `analyze.py`，传入已冻结的 `--bandwidth` 和 `--add` 核对偏差。
+核对同一曲线上连续三点的极差除以中位数，两次均不超过 5% 才接受该窗口。对每个合格窗口取两次窗口中位数的中位数，选最高值。[第四轮记录](report/round4.md#扩展-copy-校准)保留了窗口选择和验证前的预测。下面用 `--frozen` 读取 [model.py](scripts/model.py) 中原实验冻结的带宽与吞吐参考值，复测数据与原始校准分开保存。
 
-**停止条件。** 采用下文的逐位校验、独立复测和连续三点 5% 判据。仅在带宽与加法吞吐均有可复现的候选平台时，冻结这条路径的经验参考值，用同一组参数预测两个样本。若条件不满足，保留曲线、验证样本的实测值和缺失的预测项，明确说明未确认的平台。若预测偏差较大，结合第二、三轮的 E1 对照解释 Copy 带宽的迁移限制。两种情况均可结束本轮，不根据验证结果重新选点或调参。
+```bash
+for run in first repeat; do
+  python3 scripts/run.py round4-validate --output "$base/validate-$run"
+  python3 scripts/analyze.py "$base/validate-$run" --frozen
+done
+python3 scripts/analyze.py "$base/validate-first" --repeat "$base/validate-repeat"
+```
+
+## 第五轮　独立验证经验 Roofline 的转折区
+
+保持第四轮参数，单输入 384 MiB，$R=1,4,8,12,14,15,16,20,24,32,64,128,256$。其中 1 和 64 为同期对照。运行入口在构建前写出本次顺序的 `predictions.csv`。两个方向分别启动独立进程。
+
+```bash
+python3 scripts/analyze.py --check-predictions
+python3 scripts/run.py round5-validate --order asc --output "$base/asc"
+python3 scripts/run.py round5-validate --order desc --output "$base/desc"
+python3 scripts/analyze.py "$base/asc" --repeat "$base/desc" \
+  --csv "$base/round5.csv" > "$base/analysis.jsonl"
+```
+
+### 第五轮分析与绘图
+
+逐点计算 $e=T_{measured}/T_{model}-1$，以百分数报告，正值表示实测耗时比预测长。预先约定两次都满足 $e(16)>\max(0,e(8),e(32))$ 时，确认复现第四轮的局部增大趋势。分别报告 11 个新点和全部 13 个点的最大绝对相对偏差，保留原始 `case_id` 和扫描方向。
+
+`desc_vs_asc_pct` 以同期升序耗时为分母，`vs_round4_pct` 以第四轮同配置两次耗时的算术均值为分母。[第五轮报告](report/round5.md)列出全部配对数据和转折区的组内波动。
+
+将复跑结果回传到本地同名目录后，在[绘图环境](../../docs/assets/figures/README.md#生成流程)中把 `base` 指向复跑目录。[绘图脚本](../../docs/assets/figures/src/roofline_round5.py)默认写入仓库的成图目录。
+
+```bash
+python3 ../../docs/assets/figures/src/roofline_round5.py "$base/round5.csv"
+```
 
 ## 测量与计数约定
 
-设一次调用的运算量为 $F$，选定口径下的数据量为 $Q$，设备执行时间为 $T$。计算吞吐 $P=F/T$，有效带宽 $B_{\mathrm{eff}}=Q/T$，计算强度 $I=F/Q$。乘加计 2 FLOPs，带宽和吞吐采用十进制单位，缓冲区容量采用 MiB。Copy 只画带宽曲线，零 FLOP 点无法放在双对数计算强度图上。
+每次调用中，Copy 的逻辑流量为 $8N$ 字节，Add 和 Triad 为 $12N$ 字节。Triad 执行 $2N$ 次浮点运算。重复加法在 UB 中复用输入，运算量为 $NR$，计算强度为 $R/12$ FLOP/Byte。逻辑流量不代表实测 HBM 流量。
 
-| 算子                               | 一次调用的 $F$ | 一次调用的逻辑字节量 $Q$ | 计算强度（FLOP/Byte） |
-| ---------------------------------- | ---------------: | -------------------------: | --------------------: |
-| FP32 Copy，$y=x$                 |            $0$ |                     $8N$ |                 $0$ |
-| FP32 Add，$z=x+y$                |            $N$ |                    $12N$ |              $1/12$ |
-| FP32 Triad，$z=x+\alpha y$       |           $2N$ |                    $12N$ |               $1/6$ |
-| FP32 片上重复加法，$x\gets x+y$  |           $NR$ |                    $12N$ |              $R/12$ |
-| FP32 片上重复乘加，$x\gets ax+b$ |          $2NR$ |                     $8N$ |               $R/4$ |
-| GEMM，FP16 输入、FP32 输出         |         $2MNK$ |            $2MK+2KN+4MN$ |               $F/Q$ |
+默认预热 20 次，再测五组，每组 50 次，第二轮按上文调整。取同一 Stream 上事件组时长除以调用次数，再取五组的中位数。输入准备、主机与设备间传输、[结果校验](scripts/checks.py)均在计时区间外。每条正式计时对应 6 次全量检查，分别在预热后和五组计时后进行。每个进程首次遇到一种算子、累加链数、Tile、缓冲数和重复次数的组合时，还会用 104 个元素检查输出及保护区。五轮共计 1260 次全量检查和 92 次短向量检查。
 
-向量每个输入只搬入一次，最后写出一次。重复加法的 $y$ 是驻留 UB 的向量，乘加的 $a,b$ 和 Triad 的 $\alpha$ 是标量。GEMM 按 $C_{M\times N}=A_{M\times K}B_{K\times N}$ 计算，假设无需读取输出矩阵的初始值。表中 GEMM 字节数是理想必要流量，分块重读、格式转换和工作区访问另记。
-
-**计时范围。** 只用 NPU 真机给出性能结论。提前分配内存、准备输入和工作区。排除初始化、Host 与 Device 间传输、结果校验。先预热 20 次，再试测 5 组，每组连续执行 50 次。按单次耗时调整重复次数，保留组内次数与调整理由。
-
-- 在同一 Stream 上用事件包围整组调用，等待结束事件完成后取组时长除以次数。报告五组均值的中位数、最小值和最大值。组内可能包含主机提交间隙。
-- 另跑相同配置，用 msprof 复核设备任务时间。库调用若涉及多个 Kernel，记录任务列表与整次调用的设备时间范围。禁止只取其中最快的任务代表整个算子。
-- 同一图中的参考线和样本统一计时方法。只有事件计时时，图注写明“事件折算”。两种计时差异较大时，检查任务对应关系、提交间隙和采集开销，分别保留结果。
-
-**正确性。** 固定并记录随机种子。先以小规模、零值、单位值和有正负号的有限输入做全量检查，再扩大规模。Copy 和可精确表示的 Add 用例逐位核对。乘加、累加及 GEMM 根据实际舍入与累计精度，在扫描前确定并记录绝对和相对误差阈值，按 $|y-y_{\rm ref}|\leq \mathrm{atol}+\mathrm{rtol}|y_{\rm ref}|$ 验收。参考计算使用实际量化后的输入和更高精度。大矩阵若抽查，固定并记录行列位置与覆盖量。每组前后检查输出，失败、溢出或出现非预期非有限值的配置不参与拟合。
-
-**平台区判据。** 首轮约定同一条扫描曲线上连续三个配置的吞吐中位数极差不超过三者中位数的 5%，且独立复跑仍满足该条件，才标为候选平台区。继续增大规模检查是否出现更高水平，区分缓存内外两段。取相同条件下最高可复现平台区的中位数作经验参考。5% 是本实验的初始容差。若扫描范围不足或波动过大，报告观测范围和最高可复现值，暂不声称达到饱和。
-
-## E0｜确认设备与测量条件
-
-在目标主机记录以下命令的实际输出和运行日期。
-
-```bash
-npu-smi info
-which bisheng
-bisheng --version
-msprof --help
-```
-
-1. 结合运行时查询和对应产品资料核对型号、SoC、逻辑设备与整卡的关系、可见 AIC/AIV 数量、UB、L2 和 HBM 容量。记录驱动、固件、CANN、编译目标、频率条件及共享负载。无法核实的字段注明未知，结论限于进程可见范围。
-2. 先用小规模 Copy 核对一次调用对应的设备任务和事件范围。若采集到 HBM 指标，检查单位、读写方向、采样窗口、设备范围和其他任务干扰。只有能可靠归属到目标调用的实际读写字节数，才用于物理 HBM Roofline。其余情况保留逻辑字节模型。
-3. 第四轮按上表锁定验证集。扩展实验另设验证集，可使用单个输入 96、384 MiB 的 Add、Triad，以及边长 1536、3072 的 GEMM。另留 104 元素 Add 作小任务对照，须先验证尾块安全。容量或接口不支持时，在测量前记录替代形状。验证集不参与选取参考线和调参。
-
-## E1｜测量持续有效带宽
-
-**假设。** 数据量较小时，固定开销可能主导耗时。扩大工作集并提高并行度后，连续访问的有效带宽可能趋稳。若固定地址与轮换地址表现不同，需检查缓存对结果的影响。
-
-使用 Device 内执行的连续、对齐 Copy 作为独立基准。Add 和 Triad 作为两读一写的对照。每次调用都核实有效元素数、空闲任务和边界处理。按下面的次序分别扫描。
-
-| 步骤          | 改变什么                                                                      | 观察什么                                                                          |
-| ------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| 1. 规模       | 单个输入取 1、4、16、64、256、512 MiB，按可用内存扩展或缩减                   | 画有效带宽随规模变化的曲线。另记 Copy 两个缓冲区、Add 和 Triad 三个缓冲区的总容量 |
-| 2. 地址复用   | 固定规模与任务数，对照重复使用同一组地址和轮换多组不重叠地址                  | 使轮换总工作集显著超过已核实的 L2 容量，记录组数和复用间隔                        |
-| 3. 并行度     | 选大工作集，依次测试 1、2、4、8、16、20、40 个逻辑任务，按可见资源调整        | 记录实际有数据的任务数，画带宽随任务数变化的曲线                                  |
-| 4. 分块与缓冲 | 固定任务数，先扫描满足 UB 容量与对齐要求的 Tile，再用相同 Tile 对照单、双缓冲 | 列出每块元素数、在用缓冲区总字节数及每核迭代次数                                  |
-
-分别报告读写模式和地址策略。选用大工作集 Copy 的稳定带宽作为跨算子预测参考，保留两读一写与一读一写之间的差异。若 Copy 和 Add 明显不同，在 E4 中检查这种迁移是否合理。
-
-## E2｜测量 Vector 加法与乘加吞吐
-
-每个 Tile 搬入 UB 后重复计算 $R=1,2,4,\ldots,512$ 轮，只在最后写回。固定总元素数、分块、任务数及地址策略。每次启动从原始输入重新开始，输出使用独立缓冲区，避免跨调用累积。
-
-1. 加法使用与 E1 Add 一致的向量加法路径。$R=1$ 时先核对两者结果，再逐步增加重复次数，得到 $P_{\rm add}$ 的参考值。
-2. 乘加选择有界、非平凡的系数，避免大轮数下溢出或过早收敛。核对生成指令，区分融合乘加与分开的乘法、加法。按实际路径命名曲线。
-3. 单独对照一条和多条独立累加链，保持总元素数及总 FLOPs 不变。若吞吐仍随链数上升，检查依赖延迟。检查编译器是否消除了重复计算、是否发生额外的 GM 访问。
-
-分别画出吞吐随 $R$ 和计算强度变化的曲线。若测到平台，注明其中仍包含 UB 访存和循环开销。若未跨过转折点，记录已覆盖的强度范围。
-
-## E3｜测量 Cube 矩阵乘吞吐
-
-先用目标环境支持的成熟 GEMM 库建立参考。用小矩阵核对接口、布局、转置选项、输出类型和累计精度，再按资源条件扫描方阵边长 128、256、512、1024、2048、4096、8192。固定 FP16 输入，优先采用 FP32 输出。实际精度发生变化时另列一组并重算字节量。
-
-记录每个规模的工作区、格式转换、任务数和耗时。按 $2MNK/T$ 画吞吐曲线。小矩阵优先检查并行度和固定开销。大矩阵未出现平台时，保留库实现与形状限制，不据此推断整卡峰值。
-
-## E4｜用独立样本检验经验 Roofline
-
-冻结 E1 的带宽参考 $B_{\rm ref}$ 和 E2、E3 各计算路径的吞吐参考 $P_{\rm ref}$。在同一计数口径下计算转折点、预测吞吐与参考耗时。
-
-$$
-I^*=\frac{P_{\rm ref}}{B_{\rm ref}},\qquad
-P_{\rm model}=\min(P_{\rm ref},B_{\rm ref}I),\qquad
-T_{\rm model}=\max\left(\frac{F}{P_{\rm ref}},\frac{Q}{B_{\rm ref}}\right).
-$$
-
-例如，对预留的大规模 Add 计算 $T_{\rm model}=\max(N/P_{\rm add},12N/B_{\rm ref})$。逐项报告 $T_{\rm measured}$ 和相对偏差 $(T_{\rm measured}-T_{\rm model})/T_{\rm model}$。再与 104 元素的小任务对比，检查固定开销对预测的影响。
-
-- 分图展示 Vector 加法、乘加与 Cube 矩阵乘，标明数据类型、计算路径和设备范围。E2 扫描点用于解释曲线形状，预留样本单独标记。Triad 与 E2 乘加指令不匹配时只比较带宽项。条件允许时补充 GEMV。
-- 逻辑流量图采用 E1 有效带宽，标出 GEMM 理想流量假设。若 E0 支持物理计数，另用同口径测得的 HBM 带宽和 $I_{\rm HBM}=F/(Q_{\rm read}+Q_{\rm write})$ 绘图。
-- 实测点高于经验线时保留原点，依次复查单位、任务时间、地址复用、流量口径和基准覆盖范围。若无稳定参考值，仅展示实测散点与曲线，注明缺失的预测项。
-
-## 记录与验收
-
-每次运行在本地 `results/<日期>/<运行编号>/` 下保留环境、构建和运行命令、代码版本、输入种子、正确性记录、原始计时与采集文件。每个配置至少记录实验阶段、校准或验证用途、Shape、精度、任务数、Tile、缓冲策略、地址轮换、$R$、$F$、$Q$ 及其口径、每组次数与时间、误差和异常原因。
-
-报告应能从任一图点追溯到配置和原始测量。本阶段给出带宽曲线、Vector 加法吞吐曲线、预留 Add 的实测结果，以及证据允许时的经验 Roofline 和预测偏差。乘加与 Cube 吞吐曲线随对应扩展实验另行验收。对未观察到的平台、未能归属的 HBM 流量和未通过校验的配置单列说明。
+每次运行的 `environment.txt`、`build.log`、`sha256.json` 分别记录环境、构建过程和文件指纹。`run.jsonl` 以 `case_id` 关联配置、校验、分组时间和汇总。仅分析具有 `complete` 标记的记录，配对时核对环境、配置和构建指纹。

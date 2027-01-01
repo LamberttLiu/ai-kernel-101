@@ -1,13 +1,17 @@
 ---
 experiment_time: 2026-12-30
-last_edit_time: 2026-12-30
+last_edit_time: 2027-01-01
 description: 在 Ascend910_9362 逻辑设备 0 上固定单输入 256 MiB，扫描 Copy、Add 和 Triad 的逻辑任务数，再对照 40 个任务下的单缓冲与双缓冲。两个子集各独立执行两次。
 conclusion: 从 20 个任务增至 40 个任务，三个算子的有效带宽均继续上升。40 个任务下双缓冲使 Copy 带宽提高 20.15% 至 20.55%，Add 和 Triad 提高 9.09% 至 10.05%。Add 相对 Copy 的带宽优势缩小至 2.06% 至 3.64%。
 ---
 
 # 第三轮　并行度和缓冲方式如何影响有效带宽
 
-[第二轮](e1-bandwidth.md)中，单输入 256 MiB 时，轮换地址只使有效带宽下降约 1% 至 2%。本轮固定这个规模和地址，先看增加逻辑任务能否继续缩短耗时，再看相同任务数下多分配一组片上缓冲区能带来多少收益。
+[五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
+
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
+[第二轮](round2.md)中，单输入 256 MiB 时，轮换地址只使有效带宽下降约 1% 至 2%。本轮固定这个规模和地址，先看增加逻辑任务能否继续缩短耗时，再看相同任务数下多分配一组片上缓冲区能带来多少收益。
 
 ## 测量条件
 
@@ -30,14 +34,13 @@ base=results/2026-12-30/round3
 series=workers
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --output "$d"
+  python3 scripts/run.py "round3-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/workers-first" --repeat "$base/workers-repeat"
 ```
 
-[并行度数据](e1-workers.csv)记录 42 个测量点。下表为有效带宽，单位 GB/s。
+[并行度数据](../data/round3-workers.csv)记录 42 个测量点。下表为有效带宽，单位 GB/s。
 
 | 逻辑任务数 | Copy | Add | Triad |
 | ---: | ---: | ---: | ---: |
@@ -73,14 +76,13 @@ python3 scripts/analyze.py "$base/workers-first" --repeat "$base/workers-repeat"
 series=buffers
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --output "$d"
+  python3 scripts/run.py "round3-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/buffers-first" --repeat "$base/buffers-repeat"
 ```
 
-[缓冲对照数据](e1-buffers.csv)记录 12 个测量点。内核传给 `InitBuffer` 的缓冲块数由 1 改为 2，每块仍为 8 KiB。Copy 的输入输出共用队列，缓冲区合计由 8 增至 16 KiB。Add 和 Triad 各有两条输入队列和一条输出队列，合计由 24 增至 48 KiB。
+[缓冲对照数据](../data/round3-buffers.csv)记录 12 个测量点。内核传给 `InitBuffer` 的缓冲块数由 1 改为 2，每块仍为 8 KiB。Copy 的输入输出共用队列，缓冲区合计由 8 增至 16 KiB。Add 和 Triad 各有两条输入队列和一条输出队列，合计由 24 增至 48 KiB。
 
 | 算子 | 单缓冲 GB/s | 双缓冲 GB/s | 带宽变化 % | 单缓冲 µs | 双缓冲 µs | 耗时变化 % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -90,13 +92,13 @@ python3 scripts/analyze.py "$base/buffers-first" --repeat "$base/buffers-repeat"
 
 将两个子集共有的 40 任务单缓冲配置按首次、复测分别配对，带宽相对差异均小于 0.15%。表内变化率只用缓冲对照子集内的单缓冲值作分母。相同逻辑流量下，带宽与耗时成反比。例如首次 Copy 的耗时从 577.10 降到 480.30 µs，缩短 16.77%，对应带宽提高 20.15%。
 
-Copy 的提升幅度最大。单缓冲时，Add 的带宽比 Copy 高 14.14% / 12.37%，双缓冲时差距缩小至 3.64% / 2.06%。双缓冲为相邻块使用不同的 UB 缓冲区提供了条件。要判断搬入、计算和搬出具体重叠了多少，还需要流水线时间线。本轮固定了测量顺序，未独立排除顺序效应。
+Copy 的提升幅度最大。单缓冲时，Add 的带宽比 Copy 高 14.14% / 12.37%，双缓冲时差距缩小至 3.64% / 2.06%。双缓冲为相邻块使用不同的 UB 缓冲区提供了条件。本轮没有采集流水线时间线，无法量化搬入、计算和搬出的重叠程度。本轮固定了测量顺序，未独立排除顺序效应。
 
 ## 实验结论
 
 四次进程均写入 `complete`。两次并行度扫描各通过 129 次检查，两次缓冲对照各通过 42 次检查，合计 342 次。检查覆盖短向量保护区、预热后与每组计时后的逐位核对。日志记录了 LD_PRELOAD、ATB 库文件属主及内存分配填充警告。按单次耗时中位数计算，并行度和缓冲子集的最大复测变化幅度分别为 1.74% 和 1.17%。
 
-本次测得的三个算子均在 40 个任务时最快，未观察到稳定的平台区。双缓冲使三者耗时都下降，其中 Copy 受益最大。缓冲方式会改变 Copy 与 Add 的带宽差距，因此[第四轮](../README.md#实验路线)按原计划固定单缓冲，在同一条件下独立校准和验证，避免混用两种缓冲方式的测量值。
+本次测得的三个算子均在 40 个任务时最快，未观察到稳定的平台区。双缓冲使三者耗时都下降，其中 Copy 受益最大。缓冲方式会改变 Copy 与 Add 的带宽差距，因此[第四轮](round4.md)固定 40 个任务和单缓冲进行校准与验证，[第五轮](round5.md)沿用同一配置和冻结参考值。
 
 ## 文件位置
 
