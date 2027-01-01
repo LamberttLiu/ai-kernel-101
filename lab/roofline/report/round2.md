@@ -9,7 +9,9 @@ conclusion: 单输入 16 MiB 时，轮换地址使有效带宽降低约 50% 至 
 
 [五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
 
-[第一轮](first-round.md)中，64 MiB Copy 的有效带宽高于 256 和 512 MiB。第二轮先保持每次调用的读写量不变，只改变同一地址的复用间隔，再固定地址，比较三种算子随输入规模变化的耗时和有效带宽。
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
+[第一轮](round1.md)中，64 MiB Copy 的有效带宽高于 256 和 512 MiB。第二轮先保持每次调用的读写量不变，只改变同一地址的复用间隔，再固定地址，比较三种算子随输入规模变化的耗时和有效带宽。
 
 ## 环境和测量方法
 
@@ -25,7 +27,7 @@ conclusion: 单输入 16 MiB 时，轮换地址使有效带宽降低约 50% 至 
 | Add | 读 x 和 y，写 x + y 的结果 | $12N$ |
 | Triad | 读 x 和 y，写 x + 0.5y 的结果 | $12N$ |
 
-有效带宽按 $Q/T$ 计算，单位为十进制 GB/s。下文容量均用 MiB，输入规模指单个输入。表中斜线两侧依次为首次测量和独立复测。[72 条测量摘要](e1-bandwidth.csv)保留每个配置的编号、地址组数、工作集、时间范围和带宽。
+有效带宽按 $Q/T$ 计算，单位为十进制 GB/s。下文容量均用 MiB，输入规模指单个输入。表中斜线两侧依次为首次测量和独立复测。[72 条测量摘要](../data/round2-bandwidth.csv)保留每个配置的编号、地址组数、工作集、时间范围和带宽。
 
 ## 固定地址与轮换地址
 
@@ -36,8 +38,7 @@ base=results/2026-12-30/round2
 series=rotation
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --reps 84 --reason full-rotation-cycles --output "$d"
+  python3 scripts/run.py "round2-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/rotation-first" --repeat "$base/rotation-repeat"
@@ -71,8 +72,7 @@ python3 scripts/analyze.py "$base/rotation-first" --repeat "$base/rotation-repea
 series=size
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --reps 84 --reason full-rotation-cycles --output "$d"
+  python3 scripts/run.py "round2-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/size-first" --repeat "$base/size-repeat"
@@ -101,7 +101,7 @@ python3 scripts/analyze.py "$base/size-first" --repeat "$base/size-repeat"
 
 四个独立进程各完成 18 个配置和 111 次检查，包括 3 次短向量检查以及每个正式配置预热后和五组计时后的全量检查。444 次检查均通过。日志中记录了 LD_PRELOAD、ATB 库文件属主及内存分配填充警告，四份运行记录均以 `complete` 结束。
 
-本轮确认了两点。地址轮换对 16 MiB 输入影响最大，对 256 MiB 输入影响较小。大工作集下，读写模式不同的算子具有不同的有效带宽。本轮未冻结带宽参考值。[第三轮](e1-workers.md)据此固定单输入 256 MiB，分别扫描任务数和缓冲方式，保留 40 个任务、单缓冲的基线。
+本轮确认了两点。地址轮换对 16 MiB 输入影响最大，对 256 MiB 输入影响较小。大工作集下，读写模式不同的算子具有不同的有效带宽。本轮未冻结带宽参考值。[第三轮](round3.md)据此固定单输入 256 MiB，分别扫描任务数和缓冲方式，保留 40 个任务、单缓冲的基线。
 
 ## 文件位置
 

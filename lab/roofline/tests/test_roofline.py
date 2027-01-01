@@ -6,7 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager
+from collections import Counter
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from itertools import cycle
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,10 +18,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from analyze import candidates, load, predict
-from checks import check, matrix_data, vector_data, vector_reference
-from plan import MIB, ROUND5, ROUND5_R, Case, cases
-from round5 import B, P, checked_sweep, forecast, paired, summaries
+from analyze import candidates, checked_sweep, load, paired, summaries
+from checks import check, vector_data
+from plan import MIB, ROUND5, ROUND5_R, STAGES, Case, cases, repetitions
+from model import B, P, forecast, predict
 from run import execute, measure
 
 
@@ -46,7 +49,7 @@ class PlanTests(unittest.TestCase):
 
     def test_extended_copy(self):
         output = subprocess.check_output(
-            [sys.executable, "scripts/extend_copy.py", "round4-calibrate",
+            [sys.executable, "scripts/run.py", "round4-copy-extended",
              "--workers", "40", "--dry-run"], cwd=ROOT
         )
         points = list(map(json.loads, output.splitlines()))
@@ -56,13 +59,13 @@ class PlanTests(unittest.TestCase):
         )
 
     def test_rotation_pairs_9362(self):
-        sweep = [c for c in cases("E1", 40, 168 * MIB) if c.series == "rotation"]
+        sweep = [c for c in cases("round2-rotation", 40, 168 * MIB) if c.series == "rotation"]
         self.assertEqual([c.slots for c in sweep[1::2]], [21, 6, 2, 14, 4, 2, 14, 4, 2])
         for c in sweep:
             self.assertEqual(84 % c.slots, 0)
 
     def test_rotation_pairs_192_mib(self):
-        sweep = [c for c in cases("E1", 40, 192 * MIB) if c.series == "rotation"]
+        sweep = [c for c in cases("round2-rotation", 40, 192 * MIB) if c.series == "rotation"]
         self.assertEqual(len(sweep), 18)
         self.assertEqual([c.slots for c in sweep[1::2]], [24, 6, 2, 16, 4, 2, 16, 4, 2])
         for fixed, rotating in zip(sweep[::2], sweep[1::2]):
@@ -71,14 +74,19 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(96 % rotating.slots, 0)
 
     def test_sweep(self):
-        plan = list(cases("all", 40, 168 * MIB))
-        for c in plan:
+        expected = {
+            "round1-timing": 1, "round1-smoke": 9,
+            "round2-rotation": 18, "round2-size": 18,
+            "round3-workers": 21, "round3-buffers": 6,
+            "round4-calibrate": 11, "round4-copy-extended": 6,
+            "round4-validate": 2, "round5-validate": 13,
+        }
+        self.assertEqual(tuple(expected), STAGES)
+        for stage, count in expected.items():
+            self.assertEqual(len(list(cases(stage))), count)
+            self.assertEqual(repetitions(stage), 84 if stage.startswith("round2-") else 50)
+        for c in (case for stage in STAGES for case in cases(stage)):
             d = c.describe()
-            if c.op == "gemm":
-                self.assertEqual(
-                    (d["flops"], d["logical_bytes"]), (2 * c.n**3, 8 * c.n**2)
-                )
-                continue
             self.assertEqual(d["active"] + d["idle"], c.workers)
             self.assertEqual(sum(d["tiles_per_worker"]), (c.n + c.tile - 1) // c.tile)
             self.assertEqual(d["working_bytes"], c.slots * d["logical_bytes"])
@@ -86,11 +94,19 @@ class PlanTests(unittest.TestCase):
                 self.assertGreaterEqual(d["working_bytes"], 4 * 168 * MIB)
             if d["purpose"] == "calibration" and c.op in ("add", "triad"):
                 self.assertNotIn(c.n, [104, 96 * MIB // 4, 384 * MIB // 4])
-        self.assertFalse(any(c.series == "rotation" for c in cases("E1", 40)))
-        self.assertEqual(
-            [c.rounds for c in cases("E2", 40) if c.op == "add" and c.chains == 1],
-            [2**i for i in range(10)],
-        )
+
+    def test_worker_and_buffer_order(self):
+        self.assertEqual([c.workers for c in cases("round3-workers")],
+                         [1, 2, 4, 8, 16, 20, 40] * 3)
+        self.assertEqual([c.buffers for c in cases("round3-buffers")], [1, 2] * 3)
+
+    def test_unmeasured_plans_rejected(self):
+        for stage in ("all", "E3", "round3-tile"):
+            with self.assertRaises(ValueError):
+                list(cases(stage))
+        for op in ("affine", "gemm"):
+            with self.assertRaises(ValueError):
+                Case("probe", op, 104, 40).describe()
 
     def test_tail_and_counts(self):
         tail = Case("holdout", "add", 104, 40).describe()
@@ -104,7 +120,6 @@ class PlanTests(unittest.TestCase):
             ("copy", 1, 0, 8),
             ("triad", 1, 2, 12),
             ("add", 512, 512, 12),
-            ("affine", 512, 1024, 8),
         ):
             d = Case("probe", op, 256, 4, rounds=r).describe()
             self.assertEqual((d["flops"], d["logical_bytes"]), (f * 256, q * 256))
@@ -122,25 +137,34 @@ class ReferenceTests(unittest.TestCase):
             check(actual, expected)
         actual[0] = np.inf
         with self.assertRaises(ArithmeticError):
-            check(actual, actual, atol=1.0)
+            check(actual, actual)
 
-    def test_affine_all_possible_input_values(self):
-        x = np.arange(-256, 257, dtype=np.float32) / 256
-        z = x.copy()
-        for r in range(1, 513):
-            z = z * np.float32(1023 / 1024) + np.float32(1 / 1024)
-            if r & (r - 1) == 0:
-                check(z, vector_reference("affine", x, None, r), atol=2e-6)
-
-    def test_gemm_samples(self):
-        for n in (128, 512):
-            a, b, idx, expected = matrix_data(n, 2026)
-            self.assertEqual(len(idx), n if n == 128 else len(set(idx)))
-            actual = a[idx].astype(np.float32) @ b[:, idx].astype(np.float32)
+    def test_copy_and_triad(self):
+        for op in ("copy", "triad"):
+            x, y, expected = vector_data(Case("probe", op, 104, 40), 2026)
+            actual = x.copy() if op == "copy" else x + y / 2
             self.assertEqual(check(actual, expected), 0)
-            actual[0, 0] = 1
+            actual[0] += 1
             with self.assertRaises(ArithmeticError):
                 check(actual, expected)
+
+
+class AnalysisTests(unittest.TestCase):
+    def test_recompute_public_tables(self):
+        cli = [sys.executable, str(ROOT / "scripts/analyze.py")]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "deviation.csv"
+            subprocess.run([*cli, "--check-predictions"], cwd=temp, check=True, capture_output=True)
+            subprocess.run([*cli, "--deviation", "--csv", path], cwd=temp, check=True)
+            self.assertEqual(path.read_bytes(), (ROOT / "data/round4-deviation.csv").read_bytes())
+
+    def test_controls_share_frozen_model(self):
+        for case in cases("round4-validate"):
+            expected = forecast(case)
+            self.assertEqual(expected["role"], "control")
+            actual = predict(dict(case.describe(), median_us=expected["model_us"]))
+            self.assertEqual(actual["relative_error"], 0)
+            self.assertEqual(actual["model_us"], expected["model_us"])
 
 
 class FakeDevice:
@@ -182,7 +206,7 @@ class MeasurementTests(unittest.TestCase):
         execute(
             device,
             [Case("holdout", "add", 104, 40)],
-            SimpleNamespace(seed=1, reps=50, case=9),
+            SimpleNamespace(seed=1, reps=50),
             lambda kind, **kw: rows.append({"kind": kind, **kw}),
         )
         self.assertEqual(len(device.calls), 1 + 20 + 250)
@@ -198,10 +222,34 @@ class MeasurementTests(unittest.TestCase):
         (point,) = points
         self.assertEqual(
             [point[k] for k in ("case_id", "min_us", "median_us", "max_us")],
-            [9, 2, 6, 10],
+            [1, 2, 6, 10],
         )
         self.assertAlmostEqual(point["gb_s"], 1248 / 6000)
         self.assertAlmostEqual(point["gflop_s"], 104 / 6000)
+
+    def test_full_measurement_schedule(self):
+        counts = Counter()
+
+        def record(kind, **fields):
+            counts[kind] += 1
+            if kind == "group":
+                self.assertEqual(fields["launches"], args.reps)
+            if kind == "check" and fields.get("launches", 1) > 1:
+                self.assertEqual(fields["launches"], 24 if stage == "round2-rotation" else 20)
+
+        with redirect_stdout(StringIO()):
+            for stage in STAGES:
+                args = SimpleNamespace(seed=2026, reps=repetitions(stage))
+                for repeat in range(2):
+                    device = FakeDevice()
+                    device.durations = cycle([500, 100, 400, 300, 200])
+                    plan = list(cases(stage))
+                    if stage == ROUND5 and repeat:
+                        plan.reverse()
+                    execute(device, plan, args, record)
+        self.assertEqual(counts["timing"], 210)
+        self.assertEqual(counts["group"], 1050)
+        self.assertEqual(counts["check"], 1352)
 
     def test_bad_output_excluded(self):
         kinds = []
@@ -284,7 +332,7 @@ class SweepValidationTests(unittest.TestCase):
         self.assertEqual((B,P),(975.3445802759975,1211.1786049178186))
 
     def test_published_predictions(self):
-        with (ROOT/"report/round5-predictions.csv").open() as source:
+        with (ROOT/"data/round5-predictions.csv").open() as source:
             published = list(csv.DictReader(source))
         self.assertEqual(published, [{k:str(v) for k,v in forecast(c).items()}
                                      for c in cases(ROUND5,40)])

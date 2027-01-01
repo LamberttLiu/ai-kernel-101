@@ -4,7 +4,7 @@ import csv
 import math
 from pathlib import Path
 
-from roofline_experiment import REPORT, logx, note, pair, average, panel
+from roofline_experiment import DATA, logx, note, pair, average, panel
 from theme import INK, SKY, GRAY, RED, BLUE_LIGHT, canvas, save
 
 LABEL = "计算强度 (FLOP/Byte)"
@@ -16,7 +16,7 @@ TITLES = {
 
 
 def read_pair(path):
-    with (REPORT / "round5-predictions.csv").open(encoding="utf-8") as f:
+    with (DATA / "round5-predictions.csv").open(encoding="utf-8") as f:
         expected = {int(r["rounds"]): r for r in csv.DictReader(f)}
     with path.open(encoding="utf-8") as f:
         data = list(csv.DictReader(f))

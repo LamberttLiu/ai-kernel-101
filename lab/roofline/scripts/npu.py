@@ -12,8 +12,7 @@ import numpy as np
 import torch
 import torch_npu
 
-from checks import check, matrix_data, vector_data
-from library_matmul import LibraryMatmul
+from checks import check, vector_data
 from plan import OPS
 
 
@@ -63,8 +62,6 @@ class Device:
 
     def prepare(self, case, seed, probe=False):
         desc = case.describe()
-        if case.op == "gemm":
-            return self.matrix(case, seed, probe)
         if desc["ub_bytes"] > self.info["ub_bytes"]:
             raise ValueError("tile buffers exceed reported UB capacity")
         return self.vector(case, seed, probe)
@@ -74,7 +71,6 @@ class Device:
         slots = []
         calls = []
         guard = c.tile if probe else 0
-        atol = 2e-6 if c.op == "affine" else 0.0
         for i in range(c.slots):
             x, y, ref = vector_data(c, seed + i)
             a = torch.from_numpy(x).to(self.device)
@@ -118,7 +114,7 @@ class Device:
                 ):
                     raise ArithmeticError("output guard overwritten")
                 maximum = max(
-                    maximum, check(actual[guard : guard + c.n], expected, atol)
+                    maximum, check(actual[guard : guard + c.n], expected)
                 )
             return maximum
 
@@ -127,53 +123,13 @@ class Device:
             launch,
             verify,
             {
-                "atol": atol,
+                "atol": 0.0,
                 "rtol": 0.0,
                 "guard": guard,
                 "checked": c.n * c.slots,
                 "kernel": "copy_tiles" if c.op == "copy" else "vector_tiles",
             },
         )
-
-    @contextmanager
-    def matrix(self, c, seed, probe):
-        a, b, idx, ref = matrix_data(c.n, seed)
-        if probe:
-            # A dot product with exact result 2049 detects an FP16 output path.
-            a[2, :] = 0
-            a[2, :2] = 1
-            b[:2, 0] = (2048, 1)
-            ref = a.astype(np.float64) @ b.astype(np.float64)
-        x = torch.from_numpy(a).to(self.device)
-        y = torch.from_numpy(b).to(self.device)
-        out = torch.from_numpy(np.full((c.n, c.n), np.nan, dtype=np.float32)).to(
-            self.device
-        )
-        torch.npu.synchronize()
-        mm = LibraryMatmul(x, y, out, self.stream.npu_stream)
-
-        def verify():
-            actual = out.cpu().numpy()
-            if not np.isfinite(actual).all():
-                raise ArithmeticError("non-finite matrix output")
-            return check(actual[np.ix_(idx, idx)], ref)
-
-        try:
-            yield (
-                (lambda i: mm.launch()),
-                verify,
-                {
-                    "kernel": "aclnnMm",
-                    "cube_math_type": -1,
-                    "workspace_bytes": mm.workspace_bytes,
-                    "atol": 0.0,
-                    "rtol": 0.0,
-                    "checked": ref.size,
-                    "rows_and_columns": idx.tolist(),
-                },
-            )
-        finally:
-            mm.close()
 
 
 if __name__ == "__main__":

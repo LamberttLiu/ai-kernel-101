@@ -6,35 +6,51 @@
 
 ## 实验路线
 
-五轮共用[向量内核](src/kernels.cpp)、[运行入口](scripts/run.py)和[分析入口](scripts/analyze.py)。下表按执行顺序列出各轮记录。分轮报告中的命令保留当时的归档路径，复跑请使用本文的新目录。配置数按单次扫描计，各子集独立运行两次。第一轮的两次独立 E0 核查分别使用普通计时和 msprof 采集。第四轮的两个验证配置在第五轮作为同期对照复测。
+五轮共用[向量内核](src/kernels.cpp)、[运行入口](scripts/run.py)和[分析入口](scripts/analyze.py)。下表按执行顺序列出各轮记录。分轮报告保留测量时的归档路径，命令按当前入口展示。复跑请使用本文的新目录。配置数按单次扫描计，各子集独立运行两次。第一轮的两次独立 E0 核查分别使用普通计时和 msprof 采集。第四轮的两个验证配置在第五轮作为同期对照复测。
 
 | 轮次与报告 | 主要对照 | 单次配置数 | 数据 |
 | --- | --- | ---: | --- |
-| [第一轮](report/first-round.md) | E0 事件计时、设备任务时间与 smoke 校验 | 1 + 9 | [时间线与结果摘录](report/first-round.md) |
-| [第二轮](report/e1-bandwidth.md) | 固定和轮换地址、工作集规模 | 18 + 18 | [带宽](report/e1-bandwidth.csv) |
-| [第三轮](report/e1-workers.md) | 逻辑任务数、单缓冲和双缓冲 | 21 + 6 | [并行度](report/e1-workers.csv)、[缓冲](report/e1-buffers.csv) |
-| [第四轮](report/round4.md) | 初始校准、Copy 补测、冻结参考值后独立验证 | 11 + 6 + 2 | [测量](report/round4.csv)、[偏差](report/deviation.csv) |
-| [第五轮](report/round5.md) | 384 MiB 升序和降序，11 个新点和 2 个同期对照 | 13 | [预测](report/round5-predictions.csv)、[配对结果](report/round5.csv) |
+| [第一轮](report/round1.md) | E0 事件计时、设备任务时间与 smoke 校验 | 1 + 9 | [时间线与结果摘录](report/round1.md) |
+| [第二轮](report/round2.md) | 固定和轮换地址、工作集规模 | 18 + 18 | [带宽](data/round2-bandwidth.csv) |
+| [第三轮](report/round3.md) | 逻辑任务数、单缓冲和双缓冲 | 21 + 6 | [并行度](data/round3-workers.csv)、[缓冲](data/round3-buffers.csv) |
+| [第四轮](report/round4.md) | 初始校准、Copy 补测、冻结参考值后独立验证 | 11 + 6 + 2 | [测量](data/round4.csv)、[偏差](data/round4-deviation.csv) |
+| [第五轮](report/round5.md) | 384 MiB 升序和降序，11 个新点和 2 个同期对照 | 13 | [预测](data/round5-predictions.csv)、[配对结果](data/round5.csv) |
 
 ## 目录与离线复核
 
 - [src/](src/) 保存 Ascend C 内核和 CMake 配置。
-- [scripts/](scripts/) 保存配置、构建、设备查询、计时、正确性校验和分析代码。[第五轮分析模块](scripts/round5.py)供统一入口调用。
-- [tests/test_roofline.py](tests/test_roofline.py) 包含结题时的 18 项 CPU 测试，检查配置、参考计算、计时统计、冻结预测和升降序配对。合成计时只用于 CPU 测试。
-- [report/](report/) 保存环境记录、分轮报告、综合报告、CSV 和[偏差复算脚本](report/analyze_deviation.py)。
+- [scripts/](scripts/) 中，[plan.py](scripts/plan.py) 定义五轮配置，[run.py](scripts/run.py) 构建并执行，[npu.py](scripts/npu.py) 管理设备和计时，[checks.py](scripts/checks.py) 生成输入和校验结果，[model.py](scripts/model.py) 定义冻结参数和 Roofline 公式，[analyze.py](scripts/analyze.py) 负责日志分析与数据复算。
+- [tests/test_roofline.py](tests/test_roofline.py) 集中运行 CPU 测试，检查配置、参考计算、计时统计、冻结预测和升降序配对。合成计时只用于 CPU 测试。
+- [data/](data/) 保存公开的测量摘要、冻结预测和偏差数据。[分析入口](scripts/analyze.py)从第四轮测量摘要生成 `round4-deviation.csv`。
+- [report/](report/) 保存环境核查、[五轮综合报告](report/roofline.md)和按轮次编号的分轮报告。第一轮的计时与采集结果直接列在[第一轮报告](report/round1.md)中。
 - `results/` 保存本地原始记录。前四轮位于 `2026-12-30/round1/` 至 `round4/`，第五轮位于 `2027-01-01/round5-1055/`。这些目录不随仓库分发。
 
-以下命令从 `lab/roofline/` 执行。CPU 测试需要 Python 和 NumPy。预览加 `--dry-run --workers 40`，只打印配置，不加载 NPU 运行时。`scripts/round5.py` 核对已发布的预测表。
+以下命令从 `lab/roofline/` 执行。运行入口以轮次和子集命名。原始日志中 `E0` 和 `smoke` 对应第一轮，`E1` 的四个子集分属第二、三轮。第四轮补测原来与初次校准共用阶段名，现独立命名为 `round4-copy-extended`。分析入口可以直接读取原始日志。
+
+| 轮次 | `python3 scripts/run.py` 后的子命令 | 每组调用次数 |
+| --- | --- | ---: |
+| 第一轮 | `round1-timing`、`round1-smoke` | 50 |
+| 第二轮 | `round2-rotation`、`round2-size` | 84 |
+| 第三轮 | `round3-workers`、`round3-buffers` | 50 |
+| 第四轮 | `round4-calibrate`、`round4-copy-extended`、`round4-validate` | 50 |
+| 第五轮 | `round5-validate --order asc`、`round5-validate --order desc` | 50 |
+
+CPU 测试需要 Python 和 NumPy。预览加 `--dry-run`，只打印配置，不加载 NPU 运行时。
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 scripts/run.py smoke --dry-run --workers 40
-python3 scripts/round5.py
+python3 scripts/run.py round1-smoke --dry-run
+out=$(mktemp -d)
+python3 scripts/analyze.py --deviation --csv "$out/round4-deviation.csv"
+cmp "$out/round4-deviation.csv" data/round4-deviation.csv
+python3 scripts/analyze.py --check-predictions
 python3 scripts/run.py round5-validate --order asc --dry-run
 python3 scripts/run.py round5-validate --order desc --dry-run
 ```
 
 从公开 CSV 复算偏差和重绘全部八张图，见[综合报告的复核步骤](report/roofline.md#复核与文件位置)。无需上板或下载原始日志。
+
+`--check-predictions` 只核对公开预测表。`--deviation` 从 `data/round4.csv` 复算偏差。第四轮偏差复算和第五轮配对分析的 `--csv` 都要求使用新的输出文件。复算和配对分析保留历史数值精度，不用验证结果重新拟合参数。
 
 ## 上板复现准备
 
@@ -55,17 +71,17 @@ base="results/$(date +%F)/replay-$(date +%H%M%S)"
 ## 第一轮　核查计时与正确性
 
 ```bash
-python3 scripts/run.py E0 --device 0 --output "$base/e0"
+python3 scripts/run.py round1-timing --output "$base/e0"
 python3 scripts/analyze.py "$base/e0"
 msprof --output="$base/profile" \
-  --application="python3 scripts/run.py E0 --device 0 --output $base/profile/events"
+  --application="python3 scripts/run.py round1-timing --output $base/profile/events"
 ```
 
-按[第一轮时间线](report/first-round.md)核对同一 Stream 中的 `copy_tiles`。排除一次短向量检查和 20 次预热，核对五组共 250 次正式调用。采集会改变任务间隔，后续扫描统一使用未开启 msprof 的事件时间。
+按[第一轮时间线](report/round1.md)核对同一 Stream 中的 `copy_tiles`。排除一次短向量检查和 20 次预热，核对五组共 250 次正式调用。采集会改变任务间隔，后续扫描统一使用未开启 msprof 的事件时间。
 
 ```bash
 for run in first repeat; do
-  python3 scripts/run.py smoke --device 0 --output "$base/smoke-$run"
+  python3 scripts/run.py round1-smoke --output "$base/smoke-$run"
 done
 python3 scripts/analyze.py "$base/smoke-first" --repeat "$base/smoke-repeat"
 ```
@@ -79,9 +95,7 @@ python3 scripts/analyze.py "$base/smoke-first" --repeat "$base/smoke-repeat"
 ```bash
 for series in rotation size; do
   for run in first repeat; do
-    python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-      --l2-bytes 176160768 --reps 84 --reason full-rotation-cycles \
-      --output "$base/$series-$run"
+    python3 scripts/run.py "round2-$series" --output "$base/$series-$run"
   done
   python3 scripts/analyze.py "$base/$series-first" --repeat "$base/$series-repeat"
 done
@@ -94,8 +108,7 @@ done
 ```bash
 for series in workers buffers; do
   for run in first repeat; do
-    python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-      --l2-bytes 176160768 --output "$base/$series-$run"
+    python3 scripts/run.py "round3-$series" --output "$base/$series-$run"
   done
   python3 scripts/analyze.py "$base/$series-first" --repeat "$base/$series-repeat"
 done
@@ -103,27 +116,25 @@ done
 
 ## 第四轮　校准、补测与独立验证
 
-固定 40 个任务、Tile 2048、单缓冲、固定地址和 FP32 单链。先校准 256、512、768 MiB 的 Copy 和 256 MiB 的重复加法。原始 Copy 三点的相对极差为 5.22% / 5.05%，均超出 5% 判据，因此保留验证集，使用[当时的补测入口](scripts/extend_copy.py)重新扫描 256 至 1536 MiB，步长 256 MiB。
+固定 40 个任务、Tile 2048、单缓冲、固定地址和 FP32 单链。先校准 256、512、768 MiB 的 Copy 和 256 MiB 的重复加法。原始 Copy 三点的相对极差为 5.22% / 5.05%，均超出 5% 判据，因此保留验证集，使用[补测配置](scripts/plan.py)重新扫描 256 至 1536 MiB，步长 256 MiB。
 
 ```bash
 for run in first repeat; do
-  python3 scripts/run.py round4-calibrate --device 0 --workers 40 --output "$base/calibrate-$run"
+  python3 scripts/run.py round4-calibrate --output "$base/calibrate-$run"
 done
 python3 scripts/analyze.py "$base/calibrate-first" --repeat "$base/calibrate-repeat"
 for run in first repeat; do
-  python3 scripts/extend_copy.py round4-calibrate --device 0 --workers 40 --output "$base/extended-$run"
+  python3 scripts/run.py round4-copy-extended --output "$base/extended-$run"
 done
 python3 scripts/analyze.py "$base/extended-first" --repeat "$base/extended-repeat"
 ```
 
-核对同一曲线上连续三点的极差除以中位数，两次均不超过 5% 才接受该窗口。对每个合格窗口取两次窗口中位数的中位数，选最高值。[第四轮记录](report/round4.md#扩展-copy-校准)保留了窗口选择和验证前的预测。下面沿用原实验冻结的 GB/s 和 GFLOP/s 参考值，复测数据与原始校准分开保存。
+核对同一曲线上连续三点的极差除以中位数，两次均不超过 5% 才接受该窗口。对每个合格窗口取两次窗口中位数的中位数，选最高值。[第四轮记录](report/round4.md#扩展-copy-校准)保留了窗口选择和验证前的预测。下面用 `--frozen` 读取 [model.py](scripts/model.py) 中原实验冻结的带宽与吞吐参考值，复测数据与原始校准分开保存。
 
 ```bash
-B=975.3445802759975
-P=1211.1786049178186
 for run in first repeat; do
-  python3 scripts/run.py round4-validate --device 0 --workers 40 --output "$base/validate-$run"
-  python3 scripts/analyze.py "$base/validate-$run" --bandwidth "$B" --add "$P"
+  python3 scripts/run.py round4-validate --output "$base/validate-$run"
+  python3 scripts/analyze.py "$base/validate-$run" --frozen
 done
 python3 scripts/analyze.py "$base/validate-first" --repeat "$base/validate-repeat"
 ```
@@ -133,7 +144,7 @@ python3 scripts/analyze.py "$base/validate-first" --repeat "$base/validate-repea
 保持第四轮参数，单输入 384 MiB，$R=1,4,8,12,14,15,16,20,24,32,64,128,256$。其中 1 和 64 为同期对照。运行入口在构建前写出本次顺序的 `predictions.csv`。两个方向分别启动独立进程。
 
 ```bash
-python3 scripts/round5.py
+python3 scripts/analyze.py --check-predictions
 python3 scripts/run.py round5-validate --order asc --output "$base/asc"
 python3 scripts/run.py round5-validate --order desc --output "$base/desc"
 python3 scripts/analyze.py "$base/asc" --repeat "$base/desc" \

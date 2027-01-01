@@ -9,13 +9,15 @@ conclusion: 带宽参考为 975.34 GB/s，加法吞吐参考为 1211.18 GFLOP/s�
 
 [五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
 
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
 对单个输入为 384 MiB 的 FP32 Add，先根据独立测得的搬运和计算速度预测耗时，再用预留样本检查预测偏差。两组样本的逻辑流量相同，分别在 UB 内执行 1 次和 64 次加法。
 
 ## 环境与计时
 
 在 CANN Lab 的 aarch64 主机上进入 `/mnt/workspace/ai-kernel-101/lab/roofline`。使用[已核查的环境](environment.md)，CANN 9.1.0、驱动 25.5.5、PyTorch 2.10.0+cpu、torch-npu 2.10.0.post4，编译目标为 `dav-2201`。NPU 实测使用 `Ascend910_9362` 逻辑设备 0，平台返回 40 个 AIV、168 MiB L2 和每核 196352 字节可用 UB。
 
-沿用[第三轮](e1-workers.md)的单缓冲基线。固定 40 个逻辑任务、每块 2048 个 FP32 元素、固定地址和单条累加链。每个配置预热 20 次，用同一 Stream 上的事件包围 50 次调用，报告五组单次折算时间的中位数。未开启 msprof。表中斜线两侧依次为首次测量和独立复测。时间均为 µs，容量均指单个输入。
+沿用[第三轮](round3.md)的单缓冲基线。固定 40 个逻辑任务、每块 2048 个 FP32 元素、固定地址和单条累加链。每个配置预热 20 次，用同一 Stream 上的事件包围 50 次调用，报告五组单次折算时间的中位数。未开启 msprof。表中斜线两侧依次为首次测量和独立复测。时间均为 µs，容量均指单个输入。
 
 云端 Git HEAD 为 `0367e63`，实验源码取自工作区。[内核](../src/kernels.cpp)、[运行脚本](../scripts/run.py)和共享库的 SHA256 前 12 位分别为 `3972e203c498`、`c7bc8bd34284` 和 `44e15e6d1fab`。扩展扫描另用一份临时脚本生成配置，未修改内核。下列命令省略日志重定向和运行后的检查，时间为 UTC+8。
 
@@ -26,7 +28,7 @@ conclusion: 带宽参考为 975.34 GB/s，加法吞吐参考为 1211.18 GFLOP/s�
 ```bash
 base=results/2026-12-30/round4
 for run in first repeat; do
-  python3 scripts/run.py round4-calibrate --device 0 --workers 40 --output "$base/calibrate-$run"
+  python3 scripts/run.py round4-calibrate --output "$base/calibrate-$run"
 done
 python3 scripts/analyze.py "$base/calibrate-first" --repeat "$base/calibrate-repeat"
 ```
@@ -50,28 +52,11 @@ $R=64,128,256$ 的相对极差为 6.55% / 6.57%。只有 $R=128,256,512$ 的窗�
 
 ## 扩展 Copy 校准
 
-保留原始扫描，按 256 MiB 步长把上限扩至 1536 MiB。21:07:25 和 21:07:59 分别从 256 MiB 重新扫描，只比较各自扫描内的连续三点。以下临时入口保存为 `$base/extend_copy.py`，从实验目录运行。它只替换当前进程的校准清单。结题时将原文件收录为 [scripts/extend_copy.py](../scripts/extend_copy.py)，复现时可直接用这个路径替换下文的 `"$base/extend_copy.py"`。
-
-```python
-import sys
-sys.path.insert(0, "scripts")
-import run
-from plan import Case, MIB, cases
-
-def expanded(stage, workers, l2_bytes=0):
-    if stage == "round4-calibrate":
-        for size in range(256,1537,256):
-            yield Case("size","copy",size*MIB//4,workers)
-    else:
-        yield from cases(stage,workers,l2_bytes)
-
-run.cases=expanded
-run.main()
-```
+保留原始扫描，按 256 MiB 步长把上限扩至 1536 MiB。21:07:25 和 21:07:59 分别从 256 MiB 重新扫描，只比较各自扫描内的连续三点。当时用临时脚本替换当前进程的校准清单。现已把六个规模点按原顺序纳入[扫描配置](../scripts/plan.py)，入口为 `round4-copy-extended`。
 
 ```bash
 for run in first repeat; do
-  python3 "$base/extend_copy.py" round4-calibrate --device 0 --workers 40 --output "$base/extended-$run"
+  python3 scripts/run.py round4-copy-extended --output "$base/extended-$run"
 done
 python3 scripts/analyze.py "$base/extended-first" --repeat "$base/extended-repeat"
 ```
@@ -111,17 +96,15 @@ $$
 
 ## 独立验证
 
-21:08:50 和 21:09:06 分别启动验证进程。验证前后 `frozen.json` 的 SHA256 前 12 位均为 `45b522db754f`。下列命令直接列出从该文件取出的参考值。
+21:08:50 和 21:09:06 分别启动验证进程。验证前后 `frozen.json` 的 SHA256 前 12 位均为 `45b522db754f`。下列命令用 `--frozen` 读取[模型](../scripts/model.py)中与该文件一致的完整精度参考值。
 
 ```bash
-B=975.3445802759975
-P=1211.1786049178186
 for run in first repeat; do
-  python3 scripts/run.py round4-validate --device 0 --workers 40 --output "$base/validate-$run"
+  python3 scripts/run.py round4-validate --output "$base/validate-$run"
 done
 python3 scripts/analyze.py "$base/validate-first" --repeat "$base/validate-repeat"
 for run in first repeat; do
-  python3 scripts/analyze.py "$base/validate-$run" --bandwidth "$B" --add "$P"
+  python3 scripts/analyze.py "$base/validate-$run" --frozen
 done
 ```
 
@@ -134,7 +117,7 @@ done
 
 ### 普通 Add 为什么比预测快
 
-384 MiB Add 实际达到 1051.45 / 1060.39 GB/s，超过 Copy 的 975.34 GB/s。校准时的 256 MiB 普通 Add 也有 1062.33 / 1052.39 GB/s。[第二轮](e1-bandwidth.md)和[第三轮](e1-workers.md)在单缓冲下均观察到两读一写的 Add 有效带宽高于一读一写的 Copy。因此用 Copy 带宽直接估计 Add 的搬运项会高估本次耗时。这条经验线可以被其他读写模式超过。
+384 MiB Add 实际达到 1051.45 / 1060.39 GB/s，超过 Copy 的 975.34 GB/s。校准时的 256 MiB 普通 Add 也有 1062.33 / 1052.39 GB/s。[第二轮](round2.md)和[第三轮](round3.md)在单缓冲下均观察到两读一写的 Add 有效带宽高于一读一写的 Copy。因此用 Copy 带宽直接估计 Add 的搬运项会高估本次耗时。这条经验线可以被其他读写模式超过。
 
 ### 重复 64 次为什么比预测慢
 
@@ -150,7 +133,7 @@ done
 
 ## 文件位置
 
-[测量摘要](round4.csv)包含 38 条记录，按 `stage`、`run`、`case_id` 关联各次运行。仅验证样本填写预测耗时和百分比偏差。原始目录 `results/2026-12-30/round4/` 已从云端整体回传，压缩包 SHA256 一致。本地 WSL 复算了各组的时间中位数、带宽、吞吐、参考值和预测偏差，三组复测分析及两份预测输出均与云端一致。
+[测量摘要](../data/round4.csv)包含 38 条记录，按 `stage`、`run`、`case_id` 关联各次运行。仅验证样本填写预测耗时和百分比偏差。原始目录 `results/2026-12-30/round4/` 已从云端整体回传，压缩包 SHA256 一致。本地 WSL 复算了各组的时间中位数、带宽、吞吐、参考值和预测偏差，三组复测分析及两份预测输出均与云端一致。
 
 - `calibrate-{first,repeat}/`、`extended-{first,repeat}/`、`validate-{first,repeat}/` 各含 `run.jsonl`、`environment.txt`、`sha256.json`、`build.log`。同名日志和测量摘要位于上一级目录。
 - `freeze.py` 和 `reference.json` 记录初始校准未通过的情况。`extend_copy.py`、`freeze_extended.py` 和 `frozen.json` 分别保存扩展入口、参考值计算和验证前的预测。`predictions-first.jsonl`、`predictions-repeat.jsonl` 是验证后的[分析脚本](../scripts/analyze.py)输出。

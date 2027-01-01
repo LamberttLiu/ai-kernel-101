@@ -1,11 +1,11 @@
-"""Plots for the four-round FP32 Add report. Only uses published measurements."""
+"""Figures 1–5 of the FP32 Add Roofline report. Only uses published measurements."""
 import csv
 from statistics import median
 
 from theme import ROOT, INK, SKY, RED, GRAY, LINE, BLUE_LIGHT, RED_LIGHT, canvas, save, text
 from matplotlib.ticker import NullLocator
 
-REPORT = ROOT / "lab/roofline/report"
+DATA = ROOT / "lab/roofline/data"
 OPS = ("copy", "add", "triad")
 COLORS = (INK, SKY, RED)
 R = [1, 8, 16, 32, 64, 128, 256, 512]
@@ -13,7 +13,7 @@ RUNS = ("first", "repeat")
 
 
 def rows(file, **filters):
-    with (REPORT / (file + ".csv")).open(encoding="utf-8") as f:
+    with (DATA / (file + ".csv")).open(encoding="utf-8") as f:
         return [r for r in csv.DictReader(f)
                 if all(r[k] == str(v) for k, v in filters.items())]
 
@@ -86,10 +86,10 @@ def address():
     sizes = [1, 4, 16, 64, 256, 512]
     logx(a, sizes)
     for j, op in enumerate(OPS):
-        v = average(*pair("e1-bandwidth", op=op, series="size"))
+        v = average(*pair("round2-bandwidth", op=op, series="size"))
         line(a, sizes, v, j, op.title())
         drops = [[100*(1-r/fixed) for fixed, r in zip(run[::2], run[1::2])]
-                 for run in pair("e1-bandwidth", op=op, series="rotation")]
+                 for run in pair("round2-bandwidth", op=op, series="rotation")]
         centers = [i+(j-1)*.25 for i in range(3)]
         bars = b.bar(centers, average(*drops), .21, color=COLORS[j], label=op.title())
         b.bar_label(bars, fmt="%.1f", padding=5, fontsize=16, color=INK)
@@ -107,9 +107,9 @@ def parallel():
     ticks = [1,2,4,8,16,20,40]
     logx(a, ticks)
     for j, op in enumerate(OPS):
-        line(a, ticks, average(*pair("e1-workers", op=op)), j, op.title())
+        line(a, ticks, average(*pair("round3-workers", op=op)), j, op.title())
     for j in range(2):
-        t = average(*pair("e1-buffers", "median_us", buffers=j+1))
+        t = average(*pair("round3-buffers", "median_us", buffers=j+1))
         bars = b.bar([i+.18*(2*j-1) for i in range(3)], t, .33,
                      color=(INK,SKY)[j], label=["单缓冲","双缓冲"][j])
         b.bar_label(bars, fmt="%.1f", padding=6, fontsize=17)

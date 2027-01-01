@@ -9,22 +9,24 @@ conclusion: 两次扫描的最大绝对相对偏差均出现在 R=15，实测耗
 
 [五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
 
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
 [第四轮](round4.md)的 256 MiB 校准曲线显示，$R=16$ 时实测耗时比预测长约 39%。当时 384 MiB 独立验证只测了 $R=1,64$，最大绝对相对偏差为 8.02%。第五轮沿用第四轮冻结的参考值，在同样的 384 MiB 输入上新增 11 个配置，并复测原来的两个点。
 
 **最大偏差出现在 $R=15$，对应 1.25 FLOP/Byte。** 模型预测 1246.68 µs，升序实测 1776.99 µs，降序实测 1773.65 µs。两次分别多用 530.31 和 526.97 µs。新增 11 点和全部 13 点的峰值位置相同。
 
 ![图 1，转折区的耗时偏差，升降序均在 R=15 达到最大值](../../../docs/assets/figures/gen/02-fig19-round5-error.png)
 
-*图 1　左图横轴为对数刻度，右图放大交点附近。正值表示实测耗时长于预测。蓝点与黑十字分别为升序和降序，红圈标出同期对照。灰色标记为第四轮两次偏差的均值。数据见[第四轮记录](round4.csv)和[第五轮记录](round5.csv)。*
+*图 1　左图横轴为对数刻度，右图放大交点附近。正值表示实测耗时长于预测。蓝点与黑十字分别为升序和降序，红圈标出同期对照。灰色标记为第四轮两次偏差的均值。数据见[第四轮记录](../data/round4.csv)和[第五轮记录](../data/round5.csv)。*
 
 ## 环境与测量顺序
 
-先将[扫描计划](../scripts/plan.py)、[运行入口](../scripts/run.py)、[分析脚本](../scripts/round5.py)、源码、测试及[预测表](round5-predictions.csv)同步到 CANN Lab，核对本地和云端文件指纹。工作目录为 `/mnt/workspace/ai-kernel-101/lab/roofline`。在 aarch64 主机的登录 Shell 中执行，以下摘录省略日志重定向。
+先将[扫描计划](../scripts/plan.py)、[运行入口](../scripts/run.py)、[分析脚本](../scripts/analyze.py)、源码、测试及[预测表](../data/round5-predictions.csv)同步到 CANN Lab，核对本地和云端文件指纹。工作目录为 `/mnt/workspace/ai-kernel-101/lab/roofline`。在 aarch64 主机的登录 Shell 中执行，以下摘录省略日志重定向。
 
 ```bash
 npu-smi info
 npu-smi info -t board -i 7 -c 0
-python3 -B scripts/round5.py
+python3 -B scripts/analyze.py --check-predictions
 python3 -B -m unittest discover -s tests
 cmake -S src -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
@@ -33,7 +35,7 @@ python3 -B scripts/npu.py
 
 - 五轮均使用[逻辑设备 0](environment.md)。`npu-smi` 显示的管理编号为 7。平台返回 `Ascend910_9362`、40 个 AIV、20 个 AIC、168 MiB L2、每核可用 UB 196352 字节。进程可见两个逻辑设备。两次运行前的快照均未列出其他运行进程。未确认跨轮物理设备身份、频率与全程独占情况，固件版本显示 NA。
 - 驱动 25.5.5、CANN 9.1.0、CMake 3.20.5、Python 3.11.4、PyTorch 2.10.0+cpu、torch-npu 2.10.0.post4 和 NumPy 1.26.4。本轮上板前的 17 项 CPU 测试通过。NPU Release 编译目标为 `dav-2201`。
-- 云端 Git HEAD 为 `0367e63`，实测代码来自同步的工作区。[内核](../src/kernels.cpp)与共享库 SHA256 前 12 位为 `3972e203c498` 和 `44e15e6d1fab`，与五轮共用的[构建记录](environment.md)一致。运行入口和第五轮分析脚本分别为 `42b804bf41a6` 与 `f6d889c2a756`。日志中有 LD_PRELOAD、ATB 库文件属主及内存分配填充警告。
+- 云端 Git HEAD 为 `0367e63`，实测代码来自同步的工作区。[内核](../src/kernels.cpp)与共享库 SHA256 前 12 位为 `3972e203c498` 和 `44e15e6d1fab`，与五轮共用的[构建记录](environment.md)一致。当时的运行入口和第五轮专用脚本指纹分别为 `42b804bf41a6` 与 `f6d889c2a756`。日志中有 LD_PRELOAD、ATB 库文件属主及内存分配填充警告。
 
 [第四轮冻结值](round4.md)为 $B=975.3445802759975$ GB/s、$P=1211.1786049178186$ GFLOP/s。启动前核对了 13 条预测，每个进程在构建前再次写出对应顺序的预测。未用本轮数据调参。
 
@@ -102,7 +104,7 @@ $$
 
 *图 3　左图为双对数坐标，右图放大转折区。红色虚线为冻结的经验 Roofline，第四轮校准点使用 256 MiB 输入。强度按逻辑字节量计算。*
 
-- **转折前。** $R=1$ 时 Add 有效带宽为 1055.72 / 1058.17 GB/s，超过 Copy 参考值，延续了[第二轮](e1-bandwidth.md)与[第三轮](e1-workers.md)的单缓冲观察。到 $R=8$，实测时间已高于固定的搬运项。偏差从负转正发生在所测的 4 和 8 之间，早于模型交点。
+- **转折前。** $R=1$ 时 Add 有效带宽为 1055.72 / 1058.17 GB/s，超过 Copy 参考值，延续了[第二轮](round2.md)与[第三轮](round3.md)的单缓冲观察。到 $R=8$，实测时间已高于固定的搬运项。偏差从负转正发生在所测的 4 和 8 之间，早于模型交点。
 - **交点附近。** $R=15$ 时模型已经给出 1211.18 GFLOP/s，实测仅 849.72 / 851.32 GFLOP/s。计算项占主导时，耗时比等于参考吞吐除以实测吞吐。以升序为例，$1211.18/849.72\approx1.4254$。实测吞吐约为参考值的 70%，对应耗时比预测长约 42.5%。
 - **转折后。** $R=32,64,128$ 的偏差依次收窄到约 +16.3%、+6.7%、+2.1%。$R=256$ 时实测约 1212.36 GFLOP/s，略高于参考值，耗时偏差约 −0.10%。经验线描述长链平台，不能精确代表刚跨过交点的吞吐。
 
@@ -131,9 +133,9 @@ $$
 云端 `results/2027-01-01/round5-1055/` 已整体回传到本地实验目录，压缩包 SHA256 前 12 位为 `677ddc62e06d`。本地 WSL 从五组时间重算了各点中位数，并用第四轮冻结值核对预测与偏差。重新运行分析入口，CSV 和 JSONL 与云端输出逐字节一致。
 
 - `asc/` 和 `desc/` 保存 `predictions.csv`、`run.jsonl`、环境、构建日志和指纹。两份进程日志位于上一级目录，另有 `board.txt`、`board-info.txt`、`device.log`、`round5-code.tar.gz` 和 `libroofline.so`。
-- [配对结果](round5.csv)按 `order` 与 `case_id` 关联原始记录，保留五组时间的最小值、中位数、最大值和两种漂移指标。峰值和趋势判据见云端归档中的 `analysis.jsonl`。
+- [配对结果](../data/round5.csv)按 `order` 与 `case_id` 关联原始记录，保留五组时间的最小值、中位数、最大值和两种漂移指标。峰值和趋势判据见云端归档中的 `analysis.jsonl`。
 - 在仓库根目录按[绘图流程](../../../docs/assets/figures/README.md#生成流程)准备依赖后，可用[绘图脚本](../../../docs/assets/figures/src/roofline_round5.py)重建三张 PNG 和 SVG。
 
 ```bash
-python3 docs/assets/figures/src/roofline_round5.py lab/roofline/report/round5.csv
+python3 docs/assets/figures/src/roofline_round5.py lab/roofline/data/round5.csv
 ```

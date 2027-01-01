@@ -9,7 +9,9 @@ conclusion: 从 20 个任务增至 40 个任务，三个算子的有效带宽均
 
 [五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
 
-[第二轮](e1-bandwidth.md)中，单输入 256 MiB 时，轮换地址只使有效带宽下降约 1% 至 2%。本轮固定这个规模和地址，先看增加逻辑任务能否继续缩短耗时，再看相同任务数下多分配一组片上缓冲区能带来多少收益。
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
+[第二轮](round2.md)中，单输入 256 MiB 时，轮换地址只使有效带宽下降约 1% 至 2%。本轮固定这个规模和地址，先看增加逻辑任务能否继续缩短耗时，再看相同任务数下多分配一组片上缓冲区能带来多少收益。
 
 ## 测量条件
 
@@ -32,14 +34,13 @@ base=results/2026-12-30/round3
 series=workers
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --output "$d"
+  python3 scripts/run.py "round3-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/workers-first" --repeat "$base/workers-repeat"
 ```
 
-[并行度数据](e1-workers.csv)记录 42 个测量点。下表为有效带宽，单位 GB/s。
+[并行度数据](../data/round3-workers.csv)记录 42 个测量点。下表为有效带宽，单位 GB/s。
 
 | 逻辑任务数 | Copy | Add | Triad |
 | ---: | ---: | ---: | ---: |
@@ -75,14 +76,13 @@ python3 scripts/analyze.py "$base/workers-first" --repeat "$base/workers-repeat"
 series=buffers
 for run in first repeat; do
   d="$base/$series-$run"
-  python3 scripts/run.py E1 --series "$series" --device 0 --workers 40 \
-    --l2-bytes 176160768 --output "$d"
+  python3 scripts/run.py "round3-$series" --output "$d"
   python3 scripts/analyze.py "$d" > "$d.jsonl"
 done
 python3 scripts/analyze.py "$base/buffers-first" --repeat "$base/buffers-repeat"
 ```
 
-[缓冲对照数据](e1-buffers.csv)记录 12 个测量点。内核传给 `InitBuffer` 的缓冲块数由 1 改为 2，每块仍为 8 KiB。Copy 的输入输出共用队列，缓冲区合计由 8 增至 16 KiB。Add 和 Triad 各有两条输入队列和一条输出队列，合计由 24 增至 48 KiB。
+[缓冲对照数据](../data/round3-buffers.csv)记录 12 个测量点。内核传给 `InitBuffer` 的缓冲块数由 1 改为 2，每块仍为 8 KiB。Copy 的输入输出共用队列，缓冲区合计由 8 增至 16 KiB。Add 和 Triad 各有两条输入队列和一条输出队列，合计由 24 增至 48 KiB。
 
 | 算子 | 单缓冲 GB/s | 双缓冲 GB/s | 带宽变化 % | 单缓冲 µs | 双缓冲 µs | 耗时变化 % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

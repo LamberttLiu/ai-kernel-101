@@ -72,7 +72,7 @@ python docs/assets/figures/render.py --layout mobile 01-fig2-elf-fatbin-reloc
 
 ## Roofline 实验配图
 
-[五轮综合实验报告](../../../lab/roofline/report/roofline.md)的图 1 至图 5共用[绘图源码](src/roofline_experiment.py)。输入来自实验报告目录中的[工作集与地址对照](../../../lab/roofline/report/e1-bandwidth.csv)、[任务数扫描](../../../lab/roofline/report/e1-workers.csv)、[缓冲对照](../../../lab/roofline/report/e1-buffers.csv)和[校准与验证](../../../lab/roofline/report/round4.csv)。参考线只使用校准点，独立验证样本单独标记。图号按实验报告内的出现顺序排列。
+[五轮综合实验报告](../../../lab/roofline/report/roofline.md)的图 1 至图 5 共用[绘图源码](src/roofline_experiment.py)。输入来自实验数据目录中的[工作集与地址对照](../../../lab/roofline/data/round2-bandwidth.csv)、[任务数扫描](../../../lab/roofline/data/round3-workers.csv)、[缓冲对照](../../../lab/roofline/data/round3-buffers.csv)和[校准与验证](../../../lab/roofline/data/round4.csv)。参考线只使用校准点，独立验证样本单独标记。图号按实验报告内的出现顺序排列。
 
 | 报告配图 | 绘图入口 | 导出 |
 | --- | --- | --- |
@@ -88,10 +88,10 @@ python3 docs/assets/figures/render.py 02-fig12-address 02-fig13-parallel 02-fig1
 
 ### 第五轮转折区验证图
 
-综合报告的图 6 至图 8 来自[第五轮报告](../../../lab/roofline/report/round5.md)，对比 384 MiB 输入下升序和降序的测量结果。[绘图脚本](src/roofline_round5.py)读取[测量前预测](../../../lab/roofline/report/round5-predictions.csv)、[第四轮数据](../../../lab/roofline/report/round4.csv)和[第五轮配对结果](../../../lab/roofline/report/round5.csv)。在仓库根目录单独执行。
+综合报告的图 6 至图 8 来自[第五轮报告](../../../lab/roofline/report/round5.md)，对比 384 MiB 输入下升序和降序的测量结果。[绘图脚本](src/roofline_round5.py)读取[测量前预测](../../../lab/roofline/data/round5-predictions.csv)、[第四轮数据](../../../lab/roofline/data/round4.csv)和[第五轮配对结果](../../../lab/roofline/data/round5.csv)。在仓库根目录单独执行。
 
 ```bash
-python3 docs/assets/figures/src/roofline_round5.py lab/roofline/report/round5.csv
+python3 docs/assets/figures/src/roofline_round5.py lab/roofline/data/round5.csv
 ```
 
 | 图号 | 内容 | 成图 |

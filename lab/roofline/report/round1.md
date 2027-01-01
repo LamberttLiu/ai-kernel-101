@@ -9,6 +9,8 @@ conclusion: 两次扫描的 9 个配置均通过逐位校验，耗时中位数�
 
 [五轮综合报告](roofline.md) · [复现步骤](../README.md#实验路线)
 
+下文命令使用整理后的入口，路径和文件指纹对应测量时的归档。复跑时请另建输出目录。
+
 先用 1 MiB Copy 核对一次调用在设备时间线上的范围，再用两次独立的 `smoke` 检查同一配置的耗时能否复现。最需要区分的两个量是整组调用折算的单次时间和单个设备任务的执行时间。
 
 ## 环境与代码
@@ -25,10 +27,10 @@ conclusion: 两次扫描的 9 个配置均通过逐位校验，耗时中位数�
 
 ```bash
 base=results/2026-12-30/round1
-python3 scripts/run.py E0 --device 0 --output "$base/e0"
+python3 scripts/run.py round1-timing --output "$base/e0"
 python3 scripts/analyze.py "$base/e0"
 msprof --output="$base/profile" \
-  --application="python3 scripts/run.py E0 --device 0 --output $base/profile/events"
+  --application="python3 scripts/run.py round1-timing --output $base/profile/events"
 ```
 
 输入为 262144 个 FP32 元素。40 个任务按 Tile 循环分配 128 块，每块 2048 个元素。使用单缓冲、固定地址。[计时脚本](../scripts/npu.py)关闭任务队列，在同一 Stream 上用事件包围 50 次调用。每组结束后同步，组时间除以 50。主机准备输入、回传和逐位检查位于计时区间外。
@@ -55,7 +57,7 @@ msprof --output="$base/profile" \
 
 ```bash
 for run in first repeat; do
-  python3 scripts/run.py smoke --device 0 --output "$base/$run"
+  python3 scripts/run.py round1-smoke --output "$base/$run"
   python3 scripts/analyze.py "$base/$run" > "$base/$run.jsonl"
 done
 python3 scripts/analyze.py "$base/first" --repeat "$base/repeat" > "$base/comparison.jsonl"
@@ -89,7 +91,7 @@ Copy 读写各一次，按 $8N/T$ 计算有效带宽。这里统计逻辑字节�
 | 256 | 512 | 929.64 | 934.88 |
 | 512 | 1024 | 939.45 | 947.82 |
 
-64 MiB 输入对应 128 MiB 工作集，小于 168 MiB L2。它在两次扫描中都更快，但仅凭容量关系不能确认缓存命中。三个点的极差除以中位数分别为 10.14% 和 8.09%。超过 L2 的两个点数目不足，[第二轮](e1-bandwidth.md)在相同输入规模下对照了固定地址与轮换地址。
+64 MiB 输入对应 128 MiB 工作集，小于 168 MiB L2。它在两次扫描中都更快，但仅凭容量关系不能确认缓存命中。三个点的极差除以中位数分别为 10.14% 和 8.09%。超过 L2 的两个点数目不足，[第二轮](round2.md)在相同输入规模下对照了固定地址与轮换地址。
 
 ### 片上重复加法
 

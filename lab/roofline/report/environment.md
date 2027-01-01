@@ -13,7 +13,7 @@ conclusion: 五轮共 20 个进程均使用 Ascend910_9362 逻辑设备 0，均�
 
 五轮实验均使用进程内的逻辑设备 0，20 份运行日志中的设备型号均为 `Ascend910_9362`。`npu-smi` 显示的管理编号在前四轮为 NPU 2，在[第五轮](round5.md#环境与测量顺序)为 NPU 7。仅凭逻辑设备号无法确认跨轮是否使用同一块物理芯片。
 
-对照各进程的 `run.jsonl` 和 `sha256.json`，五轮的 AIV、AIC、L2 和 UB 数值均与首次查询一致。[内核](../src/kernels.cpp)和共享库的 SHA256 前 12 位始终为 `3972e203c498` 和 `44e15e6d1fab`。主机端脚本随扫描内容更新，下表列出实测时的指纹。
+对照各进程的 `run.jsonl` 和 `sha256.json`，五轮的 AIV、AIC、L2 和 UB 数值均与首次查询一致。[内核](../src/kernels.cpp)和共享库的 SHA256 前 12 位始终为 `3972e203c498` 和 `44e15e6d1fab`。下表列出实测时的主机脚本指纹。结题后脚本已按功能归并为六个模块，当前源码的指纹会随之变化。
 
 | 测量日期 | 轮次 | 进程数 | `npu-smi` 管理编号 | 逻辑设备号 | `run.py` | `plan.py` |
 | --- | --- | ---: | ---: | ---: | --- | --- |
@@ -38,7 +38,7 @@ msprof --help
 | 板卡视图 | `npu-smi info` 显示 NPU 2，Chip 0、1 各 65536 MiB HBM。Chip 0 的板卡查询返回 NPU Name 9362，固件版本 NA。 |
 | 进程视图 | torch-npu 可见 2 个逻辑设备。只使用逻辑设备 0，PyTorch 和 ACL 均返回 `Ascend910_9362`，PyTorch 报告总内存 65787658240 字节。 |
 | 平台接口 | 20 个 AIC、40 个 AIV、L2 176160768 字节（168 MiB）、每核 UB 可用 196352 字节。平台配置文件的 UB 标称值为 196608 字节。 |
-| 编译与运行 | aarch64，驱动和 npu-smi 25.5.5，CANN 9.1.0，bisheng 报告 clang 15.0.5，CMake 3.20.5，编译目标 `dav-2201`。首次核查执行了 `msprof --help`，[第一轮](first-round.md)完成了实际采集。 |
+| 编译与运行 | aarch64，驱动和 npu-smi 25.5.5，CANN 9.1.0，bisheng 报告 clang 15.0.5，CMake 3.20.5，编译目标 `dav-2201`。首次核查执行了 `msprof --help`，[第一轮](round1.md)完成了实际采集。 |
 | Python 环境 | Python 3.11.4，PyTorch 2.10.0+cpu，torch-npu 2.10.0.post4，NumPy 1.26.4。 |
 
 未核实逻辑设备与物理 Chip 的逐一映射、频率和独占情况。复现时按当次查询结果核对设备资源。
@@ -68,7 +68,7 @@ python3 -B -m unittest discover -s tests
 }
 ```
 
-加载 torch-npu 时出现 `libop_plugin_atb.so` 文件属主不一致的警告，设备查询完成。首次核查时 12 项 CPU 测试通过。[第五轮](round5.md#环境与测量顺序)增加了 5 项预测与配对检查，当时共 17 项通过。结题整理时又加入第四轮 Copy 补测配置检查，[统一测试文件](../tests/test_roofline.py)现有 18 项。这些 CPU 测试不计入 NPU 运行日志中的 1352 次输出检查。
+加载 torch-npu 时出现 `libop_plugin_atb.so` 文件属主不一致的警告，设备查询完成。首次核查时 12 项 CPU 测试通过。[第五轮](round5.md#环境与测量顺序)增加了 5 项预测与配对检查，当时共 17 项通过。结题整理时又加入第四轮 Copy 补测配置检查，当时共 18 项。脚本归并后，[统一测试文件](../tests/test_roofline.py)覆盖正式扫描、模型和历史数据复算，当前测试数量以实际运行输出为准。这些 CPU 测试不计入 NPU 运行日志中的 1352 次输出检查。
 
 ## 根据设备资源确定扫描参数
 
